@@ -184,7 +184,7 @@ export function evaluarViabilidad(distanciaMinKm, transporte) {
       badgeClass: 'bg-asr-amarillo text-slate-900 border-[#e5c700]',
       dotClass: 'bg-asr-amarillo',
       descripcion: tieneTransportePropio
-        ? 'Traslado manejable con vehículo propio; validar corredor asignado.'
+        ? 'Traslado manejable con vehículo propio; validar zona asignada.'
         : 'Distancia moderada; confirmar ruta y tiempos de transporte.',
     }
   }

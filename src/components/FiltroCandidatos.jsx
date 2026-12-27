@@ -9,7 +9,7 @@ import {
   Search,
   X,
 } from 'lucide-react'
-import { FINCAS } from '../data/fincas'
+import { FINCAS, WHATSAPP_RECLUTAMIENTO_NUMERO } from '../data/fincas'
 import {
   calcularDistanciaKm,
   estimarTiempoMinutos,
@@ -27,9 +27,53 @@ import {
 } from '../utils/mapa'
 
 const URL_PHOTON = 'https://photon.komoot.io/api/'
-const URL_WHATSAPP_OFICIAL = 'https://wa.me/message/HEUZV7FSZ27QC1'
 const BBOX_MEXICO = '-118.5,14.5,-86.5,32.8'
 const RUTAS_VACIAS = { type: 'FeatureCollection', features: [] }
+const ALTO_ETIQUETA_PX = 20
+const SEPARACION_ETIQUETA_PX = 4
+const ANCHO_PUNTO_PX = 16
+const ANCHO_PUNTO_CANDIDATO_PX = 26
+const ETIQUETA_CANDIDATO = 'Residencia marcada'
+const FINCAS_POR_ID = new Map(FINCAS.map((finca) => [finca.id, finca]))
+
+const nombreCorto = (finca) =>
+  finca.id === 'taller-agricola-asr'
+    ? 'Taller ASR'
+    : finca.nombre.replace(/^Finca\s+/i, '')
+
+const agregarNombre = (elemento, finca) => {
+  const pill = document.createElement('span')
+  pill.className = 'upcj-nombre'
+  pill.textContent = nombreCorto(finca)
+  elemento.classList.add('upcj-con-nombre')
+  elemento.appendChild(pill)
+}
+
+const estimarRectanguloEtiqueta = (punto, caracteres) => {
+  const ancho = caracteres * 6.6 + 18
+  return {
+    izquierda: punto.x + 8 - SEPARACION_ETIQUETA_PX,
+    derecha: punto.x + 8 + ancho + SEPARACION_ETIQUETA_PX,
+    arriba: punto.y - ALTO_ETIQUETA_PX / 2 - SEPARACION_ETIQUETA_PX,
+    abajo: punto.y + ALTO_ETIQUETA_PX / 2 + SEPARACION_ETIQUETA_PX,
+  }
+}
+
+const estimarRectanguloCandidatoEtiqueta = (punto) => {
+  const ancho = ETIQUETA_CANDIDATO.length * 6.6 + 20
+  return {
+    izquierda: punto.x - ancho / 2 - SEPARACION_ETIQUETA_PX,
+    derecha: punto.x + ancho / 2 + SEPARACION_ETIQUETA_PX,
+    arriba: punto.y - 44 - SEPARACION_ETIQUETA_PX,
+    abajo: punto.y - 16 + SEPARACION_ETIQUETA_PX,
+  }
+}
+
+const rectangulosSeCruzan = (a, b) =>
+  a.izquierda < b.derecha &&
+  a.derecha > b.izquierda &&
+  a.arriba < b.abajo &&
+  a.abajo > b.arriba
 
 const CLASE_CAMPO =
   'w-full rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-sm text-slate-800 placeholder:text-asr-gris-claro focus:border-asr-verde focus:ring-2 focus:ring-asr-verde/20 focus:outline-none'
@@ -157,10 +201,13 @@ async function copiarTextoPortapapeles(texto) {
 
 export default function FiltroCandidatos() {
   const tallerBase = useMemo(
-    () => FINCAS.find((f) => f.corredor === 'Base') || FINCAS[0],
+    () => FINCAS.find((f) => f.id === 'taller-agricola-asr') || FINCAS[0],
     []
   )
-  const soloFincas = useMemo(() => FINCAS.filter((f) => f.corredor !== 'Base'), [])
+  const soloFincas = useMemo(
+    () => FINCAS.filter((f) => f.id !== 'taller-agricola-asr'),
+    []
+  )
 
   const [nombreCompleto, setNombreCompleto] = useState('')
   const [localidad, setLocalidad] = useState('')
@@ -172,7 +219,6 @@ export default function FiltroCandidatos() {
   const [detectandoLocalidad, setDetectandoLocalidad] = useState(false)
   const [copiado, setCopiado] = useState(false)
   const [errorValidacion, setErrorValidacion] = useState('')
-  const [toastMensaje, setToastMensaje] = useState('')
   const [mapaListo, setMapaListo] = useState(false)
   const [consulta, setConsulta] = useState('')
   const [resultados, setResultados] = useState([])
@@ -183,10 +229,12 @@ export default function FiltroCandidatos() {
   const contenedorRef = useRef(null)
   const mapRef = useRef(null)
   const rutasRef = useRef(RUTAS_VACIAS)
+  const marcadoresFincasRef = useRef(new Map())
   const marcadorCandidatoRef = useRef(null)
+  const prioridadRef = useRef({ candidato: null, top3Ids: [] })
+  const colisionesRef = useRef({ frame: 0 })
   const reverseAbortRef = useRef(null)
   const copyTimerRef = useRef(0)
-  const toastTimerRef = useRef(0)
 
   const calculo = useMemo(() => {
     if (!ubicacion) {
@@ -263,11 +311,110 @@ export default function FiltroCandidatos() {
     [resolverLocalidadDesdeCoordenadas]
   )
 
+  const resolverColisiones = useCallback(() => {
+    const map = mapRef.current
+    if (!map) {
+      return
+    }
+    const { candidato, top3Ids } = prioridadRef.current
+    const lienzo = map.getCanvas()
+    const ancho = lienzo.clientWidth
+    const alto = lienzo.clientHeight
+
+    const entradas = []
+    marcadoresFincasRef.current.forEach(({ elemento }, id) =>
+      entradas.push({ id, elemento })
+    )
+
+    const datos = entradas.map((entrada) => {
+      const finca = FINCAS_POR_ID.get(entrada.id)
+      return { ...entrada, finca, punto: map.project([finca.lng, finca.lat]) }
+    })
+
+    const obtenerRango = (id) => {
+      const indiceTop3 = top3Ids.indexOf(id)
+      if (indiceTop3 !== -1) {
+        return indiceTop3 + 1
+      }
+      return id === tallerBase.id ? 4 : 5
+    }
+
+    const enVista = ({ x, y }) => x > -80 && x < ancho + 40 && y > -30 && y < alto + 30
+    const visibles = datos.filter((dato) => enVista(dato.punto))
+    const puntos = visibles.map((dato) => ({
+      id: dato.id,
+      rect: {
+        izquierda: dato.punto.x - ANCHO_PUNTO_PX / 2,
+        derecha: dato.punto.x + ANCHO_PUNTO_PX / 2,
+        arriba: dato.punto.y - ANCHO_PUNTO_PX / 2,
+        abajo: dato.punto.y + ANCHO_PUNTO_PX / 2,
+      },
+    }))
+
+    const ocupados = []
+    if (candidato) {
+      const puntoCandidato = map.project([candidato.lng, candidato.lat])
+      if (enVista(puntoCandidato)) {
+        ocupados.push({
+          izquierda: puntoCandidato.x - ANCHO_PUNTO_CANDIDATO_PX / 2 - SEPARACION_ETIQUETA_PX,
+          derecha: puntoCandidato.x + ANCHO_PUNTO_CANDIDATO_PX / 2 + SEPARACION_ETIQUETA_PX,
+          arriba: puntoCandidato.y - ANCHO_PUNTO_CANDIDATO_PX / 2 - SEPARACION_ETIQUETA_PX,
+          abajo: puntoCandidato.y + ANCHO_PUNTO_CANDIDATO_PX / 2 + SEPARACION_ETIQUETA_PX,
+        })
+        ocupados.push(estimarRectanguloCandidatoEtiqueta(puntoCandidato))
+        puntos.push({
+          id: '__candidato__',
+          rect: {
+            izquierda: puntoCandidato.x - ANCHO_PUNTO_CANDIDATO_PX / 2,
+            derecha: puntoCandidato.x + ANCHO_PUNTO_CANDIDATO_PX / 2,
+            arriba: puntoCandidato.y - ANCHO_PUNTO_CANDIDATO_PX / 2,
+            abajo: puntoCandidato.y + ANCHO_PUNTO_CANDIDATO_PX / 2,
+          },
+        })
+      }
+    }
+
+    const mostrar = new Set()
+    visibles
+      .slice()
+      .sort((a, b) => obtenerRango(a.id) - obtenerRango(b.id))
+      .forEach((dato) => {
+        const rect = estimarRectanguloEtiqueta(dato.punto, nombreCorto(dato.finca).length)
+        const choca =
+          ocupados.some((ocupado) => rectangulosSeCruzan(rect, ocupado)) ||
+          puntos.some((punto) => punto.id !== dato.id && rectangulosSeCruzan(rect, punto.rect))
+        if (!choca) {
+          ocupados.push(rect)
+          mostrar.add(dato.id)
+        }
+      })
+
+    datos.forEach((dato) => {
+      const pill = dato.elemento.querySelector('.upcj-nombre')
+      if (pill) {
+        pill.classList.toggle('upcj-nombre-oculto', !mostrar.has(dato.id))
+      }
+    })
+  }, [tallerBase.id])
+
+  const programarColisiones = useCallback(() => {
+    const estado = colisionesRef.current
+    if (estado.frame) {
+      return
+    }
+    estado.frame = window.requestAnimationFrame(() => {
+      estado.frame = 0
+      resolverColisiones()
+    })
+  }, [resolverColisiones])
+
   useEffect(() => {
     if (!contenedorRef.current) {
       return undefined
     }
 
+    const colisiones = colisionesRef.current
+    const marcadoresFincas = marcadoresFincasRef.current
     const contenedor = contenedorRef.current
     const map = crearMapa(contenedor, {
       centro: [tallerBase.lng, tallerBase.lat],
@@ -282,41 +429,60 @@ export default function FiltroCandidatos() {
     })
     observador.observe(contenedor)
 
-    map.on('style.load', () => registrarRutas(map, rutasRef.current))
-    map.on('load', () => {
+    const alCargarEstilo = () => registrarRutas(map, rutasRef.current)
+    const alCargar = () => {
       if (map.isStyleLoaded()) {
         registrarRutas(map, rutasRef.current)
       }
       map.resize()
       setMapaListo(true)
-    })
-    map.on('click', (evento) => {
+      programarColisiones()
+    }
+    const alClic = (evento) => {
       ubicarCandidato(
         Number(evento.lngLat.lat.toFixed(6)),
         Number(evento.lngLat.lng.toFixed(6)),
         'mapa'
       )
-    })
+    }
 
-    const marcadoresReferencia = FINCAS.map((finca) => {
+    map.on('style.load', alCargarEstilo)
+    map.on('load', alCargar)
+    map.on('click', alClic)
+    map.on('move', programarColisiones)
+    map.on('zoom', programarColisiones)
+    map.on('resize', programarColisiones)
+
+    FINCAS.forEach((finca) => {
       const { fillColor } = obtenerEstiloMarcador(finca)
       const elemento = crearElementoMarcador({
         color: fillColor,
         titulo: finca.nombre,
-        base: finca.corredor === 'Base',
+        base: finca.id === tallerBase.id,
         clase: 'upcj-mini',
       })
-      return crearMarcador(elemento, [finca.lng, finca.lat]).addTo(map)
+      agregarNombre(elemento, finca)
+      const marcador = crearMarcador(elemento, [finca.lng, finca.lat]).addTo(map)
+      marcadoresFincas.set(finca.id, { marcador, elemento })
     })
+    programarColisiones()
 
     return () => {
       observador.disconnect()
+      map.off('style.load', alCargarEstilo)
+      map.off('load', alCargar)
+      map.off('click', alClic)
+      map.off('move', programarColisiones)
+      map.off('zoom', programarColisiones)
+      map.off('resize', programarColisiones)
+      window.cancelAnimationFrame(colisiones.frame)
+      colisiones.frame = 0
       if (reverseAbortRef.current) {
         reverseAbortRef.current.abort()
       }
       window.clearTimeout(copyTimerRef.current)
-      window.clearTimeout(toastTimerRef.current)
-      marcadoresReferencia.forEach((marcador) => marcador.remove())
+      marcadoresFincas.forEach(({ marcador }) => marcador.remove())
+      marcadoresFincas.clear()
       if (marcadorCandidatoRef.current) {
         marcadorCandidatoRef.current.remove()
         marcadorCandidatoRef.current = null
@@ -325,7 +491,7 @@ export default function FiltroCandidatos() {
       mapRef.current = null
       setMapaListo(false)
     }
-  }, [tallerBase.lat, tallerBase.lng, ubicarCandidato])
+  }, [tallerBase.id, tallerBase.lat, tallerBase.lng, ubicarCandidato, programarColisiones])
 
   useEffect(() => {
     const map = mapRef.current
@@ -336,6 +502,11 @@ export default function FiltroCandidatos() {
     if (marcadorCandidatoRef.current) {
       marcadorCandidatoRef.current.remove()
       marcadorCandidatoRef.current = null
+    }
+
+    prioridadRef.current = {
+      candidato: ubicacion,
+      top3Ids: calculo ? calculo.top3.map((finca) => finca.id) : [],
     }
 
     if (!ubicacion || !calculo) {
@@ -363,14 +534,16 @@ export default function FiltroCandidatos() {
 
       const elemento = crearElementoMarcador({
         color: COLORES_ASR.gris,
-        titulo: 'Residencia marcada',
-        etiqueta: 'Residencia marcada',
+        titulo: ETIQUETA_CANDIDATO,
+        etiqueta: ETIQUETA_CANDIDATO,
         clase: 'upcj-candidato',
         pulso: true,
         activo: true,
       })
       marcadorCandidatoRef.current = crearMarcador(elemento, origen).addTo(map)
     }
+
+    programarColisiones()
 
     if (!map.isStyleLoaded()) {
       return
@@ -383,7 +556,7 @@ export default function FiltroCandidatos() {
     } catch {
       return
     }
-  }, [ubicacion, calculo, tallerBase.lat, tallerBase.lng, mapaListo])
+  }, [ubicacion, calculo, tallerBase.lat, tallerBase.lng, mapaListo, programarColisiones])
 
   useEffect(() => {
     const termino = consulta.trim()
@@ -514,7 +687,7 @@ export default function FiltroCandidatos() {
     const fincasTexto = calculo.top3
       .map(
         (finca, indice) =>
-          `${indice + 1}. ${finca.nombre} (${finca.distanciaCandidatoKm} km)`
+          `${indice + 1}. ${finca.nombre} · ${finca.zona} · ${finca.distanciaCandidatoKm} km`
       )
       .join('\n')
 
@@ -564,22 +737,13 @@ export default function FiltroCandidatos() {
     copyTimerRef.current = window.setTimeout(() => setCopiado(false), 2500)
   }
 
-  const enviarPorWhatsApp = async () => {
+  const enviarPorWhatsApp = () => {
     if (!validarFormulario() || !textoResumenRh) {
       return
     }
 
-    await copiarTextoPortapapeles(textoResumenRh)
-    setCopiado(true)
-    setToastMensaje('Resumen copiado. Solo pégalo y envíalo en el chat de WhatsApp')
-
-    window.clearTimeout(copyTimerRef.current)
-    copyTimerRef.current = window.setTimeout(() => setCopiado(false), 2500)
-
-    window.clearTimeout(toastTimerRef.current)
-    toastTimerRef.current = window.setTimeout(() => setToastMensaje(''), 5500)
-
-    window.open(URL_WHATSAPP_OFICIAL, '_blank', 'noopener,noreferrer')
+    const url = `https://wa.me/${WHATSAPP_RECLUTAMIENTO_NUMERO}?text=${encodeURIComponent(textoResumenRh)}`
+    window.open(url, '_blank', 'noopener,noreferrer')
   }
 
   const tiempoAlTaller = calculo
@@ -903,7 +1067,7 @@ export default function FiltroCandidatos() {
                     {calculo.top5[0].nombre}
                   </p>
                   <p className="text-xs font-semibold text-asr-gris">
-                    {calculo.top5[0].distanciaCandidatoKm} km en línea recta
+                    {calculo.top5[0].zona} · {calculo.top5[0].distanciaCandidatoKm} km
                   </p>
                 </div>
               </div>
@@ -931,7 +1095,7 @@ export default function FiltroCandidatos() {
                         <div className="min-w-0">
                           <p className="truncate font-semibold text-slate-800">{finca.nombre}</p>
                           <p className="text-xs text-asr-gris">
-                            {finca.corredor} · {finca.verificada ? 'Exacta' : 'Aproximada'}
+                            {finca.zona} · {finca.verificada ? 'Exacta' : 'Aproximada'}
                           </p>
                         </div>
                       </div>
@@ -996,26 +1160,6 @@ export default function FiltroCandidatos() {
         </div>
       </div>
 
-      {toastMensaje && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed right-4 bottom-4 left-4 z-50 mx-auto flex max-w-md items-center justify-between gap-3 rounded-2xl border border-asr-verde/30 bg-slate-900/95 px-4 py-3 text-sm font-medium text-white shadow-xl backdrop-blur-md"
-        >
-          <span className="inline-flex items-center gap-2">
-            <Check className="h-4 w-4 shrink-0 text-asr-acento" aria-hidden="true" />
-            {toastMensaje}
-          </span>
-          <button
-            type="button"
-            onClick={() => setToastMensaje('')}
-            aria-label="Cerrar aviso"
-            className="rounded-lg p-1 text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
     </section>
   )
 }

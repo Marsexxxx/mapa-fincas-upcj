@@ -1,12 +1,13 @@
 import { lazy, Suspense, useState } from 'react'
 import { ArrowLeft, Briefcase, LogOut, MapPin, MessageCircle } from 'lucide-react'
 import AccesoPortal from './components/AccesoPortal'
+import { WHATSAPP_RECLUTAMIENTO_NUMERO } from './data/fincas'
 
 const FiltroCandidatos = lazy(() => import('./components/FiltroCandidatos'))
 const MapaOperativo = lazy(() => import('./components/MapaOperativo'))
 
 const CLAVE_SESION_PERFIL = 'upcj_perfil_acceso'
-const URL_WHATSAPP_RECLUTAMIENTO = 'https://wa.me/message/HEUZV7FSZ27QC1'
+const URL_WHATSAPP_RECLUTAMIENTO = `https://wa.me/${WHATSAPP_RECLUTAMIENTO_NUMERO}`
 const URL_BOLSA_TRABAJO = 'https://vacantesupcjasrcotaxtla.netlify.app/'
 
 const tieneParametroFinca = () => {

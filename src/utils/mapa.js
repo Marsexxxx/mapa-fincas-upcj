@@ -117,7 +117,7 @@ export function crearElementoMarcador({
 }
 
 export function obtenerEstiloMarcador(finca) {
-  if (finca.corredor === 'Base') {
+  if (finca.id === 'taller-agricola-asr') {
     return {
       fillColor: COLORES_ASR.marino,
       etiqueta: 'Base',

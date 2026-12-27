@@ -18,7 +18,7 @@ import {
   Send,
   X,
 } from 'lucide-react'
-import { FINCAS } from '../data/fincas'
+import { FINCAS, ZONAS } from '../data/fincas'
 import {
   asegurarFuente,
   COLORES_ASR,
@@ -37,9 +37,9 @@ import {
   RADIOS_ANILLOS_KM,
 } from '../utils/geo'
 
-const CORREDORES = ['Todos', 'Noreste', 'Sur / Sureste', 'Oeste']
+const ZONAS_FILTRO = ['Todas', ...ZONAS]
 
-const TALLER = FINCAS.find((f) => f.corredor === 'Base') || FINCAS[0]
+const TALLER = FINCAS.find((f) => f.id === 'taller-agricola-asr') || FINCAS[0]
 const ANILLOS = generarAnillosGeoJSON(TALLER.lng, TALLER.lat)
 const LINEA_VACIA = { type: 'FeatureCollection', features: [] }
 const KM_POR_GRADO_LAT = 111.195
@@ -85,7 +85,9 @@ const obtenerPaddingVista = () =>
     : { top: 80, bottom: 260, left: 40, right: 60 }
 
 const nombreCorto = (finca) =>
-  finca.corredor === 'Base' ? 'Taller ASR' : finca.nombre.replace(/^Finca\s+/i, '')
+  finca.id === 'taller-agricola-asr'
+    ? 'Taller ASR'
+    : finca.nombre.replace(/^Finca\s+/i, '')
 
 const agregarNombre = (elemento, finca) => {
   const pill = document.createElement('span')
@@ -140,14 +142,14 @@ const construirEnlaceDirecto = (finca) =>
   `${window.location.origin}${window.location.pathname}?finca=${finca.slug}`
 
 const etiquetaEstatus = (finca) => {
-  if (finca.corredor === 'Base') {
+  if (finca.id === 'taller-agricola-asr') {
     return 'Base'
   }
   return finca.verificada ? 'Exacta' : 'Aproximada'
 }
 
 const claseEstatus = (finca) => {
-  if (finca.corredor === 'Base') {
+  if (finca.id === 'taller-agricola-asr') {
     return 'border-asr-marino/30 bg-asr-marino/10 text-asr-marino'
   }
   return finca.verificada
@@ -305,7 +307,7 @@ function BotonControl({ activo, onClick, icono: Icono, children, titulo }) {
 
 export default function MapaOperativo() {
   const [busqueda, setBusqueda] = useState('')
-  const [corredor, setCorredor] = useState('Todos')
+  const [zona, setZona] = useState('Todas')
   const [soloAproximadas, setSoloAproximadas] = useState(false)
   const [fincaSeleccionadaId, setFincaSeleccionadaId] = useState(obtenerFincaInicialId)
   const [mapaListo, setMapaListo] = useState(false)
@@ -344,7 +346,7 @@ export default function MapaOperativo() {
       if (soloAproximadas && finca.verificada) {
         return false
       }
-      if (corredor !== 'Todos' && finca.corredor !== corredor) {
+      if (zona !== 'Todas' && finca.zona !== zona) {
         return false
       }
       if (termino && !normalizarTexto(finca.nombre).includes(termino)) {
@@ -352,7 +354,7 @@ export default function MapaOperativo() {
       }
       return true
     })
-  }, [busqueda, corredor, soloAproximadas])
+  }, [busqueda, zona, soloAproximadas])
 
   const fincaSeleccionada = useMemo(
     () => fincasFiltradas.find((f) => f.id === fincaSeleccionadaId) || null,
@@ -1080,11 +1082,11 @@ export default function MapaOperativo() {
 
   const limpiarFiltros = () => {
     setBusqueda('')
-    setCorredor('Todos')
+    setZona('Todas')
     setSoloAproximadas(false)
   }
 
-  const hayFiltrosActivos = busqueda.trim() !== '' || corredor !== 'Todos' || soloAproximadas
+  const hayFiltrosActivos = busqueda.trim() !== '' || zona !== 'Todas' || soloAproximadas
 
   const tiempoEstimado = fincaSeleccionada
     ? formatearTiempo(estimarTiempoMinutos(fincaSeleccionada.distanciaTallerKm))
@@ -1303,10 +1305,10 @@ export default function MapaOperativo() {
               <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5">
                 <dt className="flex items-center gap-1 font-medium text-asr-gris">
                   <MapPin className="h-3 w-3 text-asr-verde" aria-hidden="true" />
-                  Corredor
+                  Zona
                 </dt>
                 <dd className="mt-0.5 font-semibold text-asr-marino">
-                  {fincaSeleccionada.corredor}
+                  {fincaSeleccionada.zona}
                 </dd>
               </div>
               <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5">
@@ -1430,18 +1432,18 @@ export default function MapaOperativo() {
           </div>
 
           <div className="flex items-center gap-2">
-            <label htmlFor="filtro-corredor" className="sr-only">
-              Corredor
+            <label htmlFor="filtro-zona" className="sr-only">
+              Zona
             </label>
             <select
-              id="filtro-corredor"
-              value={corredor}
-              onChange={(e) => setCorredor(e.target.value)}
+              id="filtro-zona"
+              value={zona}
+              onChange={(e) => setZona(e.target.value)}
               className="min-w-0 flex-1 rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-sm text-slate-800 focus:border-asr-verde focus:ring-2 focus:ring-asr-verde/20 focus:outline-none"
             >
-              {CORREDORES.map((opcion) => (
+              {ZONAS_FILTRO.map((opcion) => (
                 <option key={opcion} value={opcion}>
-                  {opcion === 'Todos' ? 'Corredor: Todos' : opcion}
+                  {opcion === 'Todas' ? 'Zona: Todas' : opcion}
                 </option>
               ))}
             </select>
@@ -1516,7 +1518,7 @@ export default function MapaOperativo() {
                           {finca.nombre}
                         </p>
                         <p className="truncate text-xs text-asr-gris-claro">
-                          {finca.corredor} · {finca.distanciaTallerKm} km
+                          {finca.zona} · {finca.distanciaTallerKm} km
                         </p>
                       </div>
                     </div>
