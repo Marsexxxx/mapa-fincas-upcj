@@ -1,12 +1,260 @@
 @import "tailwindcss";
-@import "leaflet/dist/leaflet.css";
+@import "maplibre-gl/dist/maplibre-gl.css";
 
-.leaflet-container {
+@theme static {
+  --color-asr-verde: #008f4c;
+  --color-asr-verde-oscuro: #00733d;
+  --color-asr-acento: #7ec34a;
+  --color-asr-lima: #bcd853;
+  --color-asr-gris: #636466;
+  --color-asr-gris-claro: #a7a9ac;
+  --color-asr-marino: #003a70;
+  --color-asr-amarillo: #ffdd09;
+  --color-asr-naranja: #db6b30;
+  --color-asr-borde: #e2e8f0;
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+:root {
+  --asr-verde: #008f4c;
+  --asr-verde-oscuro: #00733d;
+  --asr-acento: #7ec34a;
+  --asr-lima: #bcd853;
+  --asr-gris: #636466;
+  --asr-gris-claro: #a7a9ac;
+  --asr-marino: #003a70;
+  --asr-amarillo: #ffdd09;
+  --asr-naranja: #db6b30;
+  --asr-borde: #e2e8f0;
+}
+
+body {
+  color: var(--asr-gris);
+  background: #f7f9fb;
+}
+
+.maplibregl-map {
   font-family: inherit;
   z-index: 0;
 }
 
-.upcj-div-icon {
-  background: transparent;
-  border: none;
+@layer components {
+  .glass {
+    background: rgba(255, 255, 255, 0.9);
+    backdrop-filter: blur(14px) saturate(1.3);
+    -webkit-backdrop-filter: blur(14px) saturate(1.3);
+    border: 1px solid #e2e8f0;
+    box-shadow: 0 8px 24px -10px rgba(0, 58, 112, 0.22);
+  }
+
+  .glass-strong {
+    background: rgba(255, 255, 255, 0.96);
+    backdrop-filter: blur(18px) saturate(1.4);
+    -webkit-backdrop-filter: blur(18px) saturate(1.4);
+    border: 1px solid #e2e8f0;
+    box-shadow: 0 12px 32px -12px rgba(0, 58, 112, 0.24);
+  }
+
+  .asr-card {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    box-shadow: 0 6px 22px -12px rgba(0, 58, 112, 0.16);
+  }
+}
+
+@keyframes upcj-radar {
+  0% {
+    transform: scale(0.5);
+    opacity: 0.75;
+  }
+  80% {
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.9);
+    opacity: 0;
+  }
+}
+
+.upcj-marker {
+  --c: #008f4c;
+  width: 24px;
+  height: 24px;
+  cursor: pointer;
+}
+
+.upcj-marker .upcj-punto {
+  position: absolute;
+  inset: 5px;
+  border-radius: 9999px;
+  background: var(--c);
+  border: 2.5px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+  transition: transform 0.2s ease;
+}
+
+.upcj-marker:hover .upcj-punto {
+  transform: scale(1.2);
+}
+
+.upcj-marker.upcj-activo {
+  z-index: 5;
+}
+
+.upcj-marker.upcj-base .upcj-punto {
+  inset: 3px;
+  border-radius: 6px;
+  transform: rotate(45deg);
+}
+
+.upcj-marker.upcj-base:hover .upcj-punto {
+  transform: rotate(45deg) scale(1.15);
+}
+
+.upcj-marker.upcj-activo .upcj-punto {
+  inset: 3px;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.55), 0 3px 10px rgba(0, 0, 0, 0.5);
+}
+
+.upcj-marker.upcj-pulso::before,
+.upcj-marker.upcj-pulso::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: var(--c);
+  opacity: 0;
+  pointer-events: none;
+  animation: upcj-radar 2.4s ease-out infinite;
+}
+
+.upcj-marker.upcj-pulso::after {
+  animation-delay: 1.2s;
+}
+
+.upcj-marker .upcj-etiqueta {
+  position: absolute;
+  left: 50%;
+  bottom: 100%;
+  margin-bottom: 8px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  padding: 3px 9px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #ffffff;
+  background: rgba(0, 58, 112, 0.92);
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.upcj-marker:hover .upcj-etiqueta,
+.upcj-marker.upcj-activo .upcj-etiqueta,
+.upcj-marker.upcj-base .upcj-etiqueta {
+  opacity: 1;
+}
+
+.upcj-marker.upcj-base .upcj-etiqueta {
+  display: none;
+}
+
+.upcj-marker.upcj-base:hover .upcj-etiqueta,
+.upcj-marker.upcj-base.upcj-activo .upcj-etiqueta {
+  display: block;
+}
+
+.upcj-marker .upcj-nombre {
+  position: absolute;
+  left: 100%;
+  top: 50%;
+  margin-left: -2px;
+  transform: translateY(-50%);
+  white-space: nowrap;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 700;
+  color: #003a70;
+  background: rgba(255, 255, 255, 0.95);
+  border: 1px solid rgba(0, 58, 112, 0.25);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 0.2s ease;
+}
+
+.upcj-marker .upcj-nombre.upcj-nombre-oculto {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.upcj-marker.upcj-base .upcj-nombre {
+  color: #ffffff;
+  background: rgba(0, 58, 112, 0.95);
+  border-color: rgba(255, 255, 255, 0.6);
+}
+
+.upcj-marker.upcj-activo .upcj-nombre {
+  color: #ffffff;
+  background: #008f4c;
+  border-color: #ffffff;
+}
+
+.upcj-marker.upcj-segundo .upcj-nombre {
+  color: #111827;
+  background: #ffdd09;
+  border-color: #111827;
+}
+
+.upcj-marker.upcj-con-nombre.upcj-activo:not(:hover) .upcj-etiqueta {
+  opacity: 0;
+}
+
+.upcj-marker.upcj-operador .upcj-punto {
+  border-width: 3px;
+  box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.35), 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+
+.upcj-anillo-etiqueta {
+  padding: 1px 7px;
+  border-radius: 9999px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #ffffff;
+  background: rgba(0, 143, 76, 0.9);
+  pointer-events: none;
+}
+
+.upcj-marker.upcj-mini {
+  width: 16px;
+  height: 16px;
+  pointer-events: none;
+}
+
+.upcj-marker.upcj-mini .upcj-punto {
+  inset: 2px;
+  border-width: 2px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+.upcj-marker.upcj-candidato {
+  width: 26px;
+  height: 26px;
+}
+
+.maplibregl-ctrl-group {
+  border-radius: 12px !important;
+  overflow: hidden;
+  border: 1px solid #e2e8f0 !important;
+  background: rgba(255, 255, 255, 0.92) !important;
+  backdrop-filter: blur(12px);
+}
+
+.maplibregl-ctrl-attrib {
+  background: rgba(255, 255, 255, 0.8) !important;
+  backdrop-filter: blur(8px);
 }

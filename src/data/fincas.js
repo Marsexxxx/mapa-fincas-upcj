@@ -1,6 +1,7 @@
 export const FINCAS = [
   {
     id: 'taller-agricola-asr',
+    slug: 'taller-asr',
     nombre: 'Taller Agrícola ASR',
     corredor: 'Base',
     distanciaTallerKm: 0,
@@ -11,6 +12,7 @@ export const FINCAS = [
   },
   {
     id: 'finca-almendro',
+    slug: 'almendro',
     nombre: 'Finca Almendro',
     corredor: 'Sur / Sureste',
     distanciaTallerKm: 12,
@@ -21,6 +23,7 @@ export const FINCAS = [
   },
   {
     id: 'finca-morales',
+    slug: 'morales',
     nombre: 'Finca Morales',
     corredor: 'Noreste',
     distanciaTallerKm: 18,
@@ -31,6 +34,7 @@ export const FINCAS = [
   },
   {
     id: 'finca-esmeralda-i-ii',
+    slug: 'esmeralda-i-ii',
     nombre: 'Finca Esmeralda I y II',
     corredor: 'Sur / Sureste',
     distanciaTallerKm: 23,
@@ -41,6 +45,7 @@ export const FINCAS = [
   },
   {
     id: 'finca-camelia',
+    slug: 'camelia',
     nombre: 'Finca Camelia',
     corredor: 'Noreste',
     distanciaTallerKm: 31,
@@ -51,6 +56,7 @@ export const FINCAS = [
   },
   {
     id: 'finca-candelaria',
+    slug: 'candelaria',
     nombre: 'Finca Candelaria',
     corredor: 'Noreste',
     distanciaTallerKm: 31,
@@ -61,6 +67,7 @@ export const FINCAS = [
   },
   {
     id: 'finca-progreso',
+    slug: 'progreso',
     nombre: 'Finca Progreso',
     corredor: 'Noreste',
     distanciaTallerKm: 31,
@@ -71,6 +78,7 @@ export const FINCAS = [
   },
   {
     id: 'finca-san-pedro',
+    slug: 'san-pedro',
     nombre: 'Finca San Pedro',
     corredor: 'Noreste',
     distanciaTallerKm: 36,
@@ -81,6 +89,7 @@ export const FINCAS = [
   },
   {
     id: 'finca-india-i',
+    slug: 'india-i',
     nombre: 'Finca India I',
     corredor: 'Noreste',
     distanciaTallerKm: 41,
@@ -91,6 +100,7 @@ export const FINCAS = [
   },
   {
     id: 'finca-india-ii',
+    slug: 'india-ii',
     nombre: 'Finca India II',
     corredor: 'Noreste',
     distanciaTallerKm: 41,
@@ -101,6 +111,7 @@ export const FINCAS = [
   },
   {
     id: 'finca-india-iii',
+    slug: 'india-iii',
     nombre: 'Finca India III',
     corredor: 'Noreste',
     distanciaTallerKm: 44,
@@ -111,6 +122,7 @@ export const FINCAS = [
   },
   {
     id: 'finca-santa-ines',
+    slug: 'santa-ines',
     nombre: 'Finca Santa Inés',
     corredor: 'Noreste',
     distanciaTallerKm: 45,
@@ -121,6 +133,7 @@ export const FINCAS = [
   },
   {
     id: 'finca-garcia-requena',
+    slug: 'garcia-requena',
     nombre: 'Finca García Requena',
     corredor: 'Sur / Sureste',
     distanciaTallerKm: 49,
@@ -131,6 +144,7 @@ export const FINCAS = [
   },
   {
     id: 'finca-estanzuela',
+    slug: 'estanzuela',
     nombre: 'Finca Estanzuela',
     corredor: 'Sur / Sureste',
     distanciaTallerKm: 51,
@@ -141,6 +155,7 @@ export const FINCAS = [
   },
   {
     id: 'finca-jicaro',
+    slug: 'jicaro',
     nombre: 'Finca Jícaro',
     corredor: 'Sur / Sureste',
     distanciaTallerKm: 58,
@@ -151,6 +166,7 @@ export const FINCAS = [
   },
   {
     id: 'finca-barbacoas-ii',
+    slug: 'barbacoas-ii',
     nombre: 'Finca Barbacoas II',
     corredor: 'Sur / Sureste',
     distanciaTallerKm: 60,
@@ -161,6 +177,7 @@ export const FINCAS = [
   },
   {
     id: 'finca-local',
+    slug: 'local',
     nombre: 'Finca Local',
     corredor: 'Oeste',
     distanciaTallerKm: 70,

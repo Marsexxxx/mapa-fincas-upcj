@@ -1,9 +1,74 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import L from 'leaflet'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ArrowRight,
+  Box,
+  Check,
+  Clock,
+  Crosshair,
+  Link2,
+  Loader2,
+  LocateFixed,
+  MapPin,
+  Navigation,
+  Orbit,
+  RefreshCw,
+  Route,
+  Ruler,
+  Search,
+  Send,
+  X,
+} from 'lucide-react'
 import { FINCAS } from '../data/fincas'
-import { CAPAS_MAPA, crearTileLayer, obtenerEstiloMarcador } from '../utils/mapa'
+import {
+  asegurarFuente,
+  COLORES_ASR,
+  crearElementoMarcador,
+  crearMapa,
+  crearMarcador,
+  obtenerEstiloMarcador,
+  VUELO_FINCA,
+} from '../utils/mapa'
+import {
+  estimarTiempoMinutos,
+  formatearTiempo,
+  generarAnillosGeoJSON,
+  generarLineaGeodesica,
+  obtenerRutaSugerida,
+  RADIOS_ANILLOS_KM,
+} from '../utils/geo'
 
 const CORREDORES = ['Todos', 'Noreste', 'Sur / Sureste', 'Oeste']
+
+const TALLER = FINCAS.find((f) => f.corredor === 'Base') || FINCAS[0]
+const ANILLOS = generarAnillosGeoJSON(TALLER.lng, TALLER.lat)
+const LINEA_VACIA = { type: 'FeatureCollection', features: [] }
+const KM_POR_GRADO_LAT = 111.195
+const COLOR_OPERADOR = '#1a73e8'
+const COLOR_MEDICION = '#FFDD09'
+const COLOR_MEDICION_BORDE = '#111827'
+const MEDICION_INICIAL = { activa: false, origenId: null, destinoId: null }
+const DATOS_VACIOS = { ruta: LINEA_VACIA, rutaGps: LINEA_VACIA, medicion: LINEA_VACIA }
+const OPCIONES_GPS = { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+const ALTO_ETIQUETA_PX = 20
+const SEPARACION_ETIQUETA_PX = 4
+const ANCHO_PUNTO_PX = 20
+
+const SECUENCIA_TRAZO = [
+  [0, 4, 3],
+  [0.5, 4, 2.5],
+  [1, 4, 2],
+  [1.5, 4, 1.5],
+  [2, 4, 1],
+  [2.5, 4, 0.5],
+  [3, 4, 0],
+  [0, 0.5, 3, 3.5],
+  [0, 1, 3, 3],
+  [0, 1.5, 3, 2.5],
+  [0, 2, 3, 2],
+  [0, 2.5, 3, 1.5],
+  [0, 3, 3, 1],
+  [0, 3.5, 3, 0.5],
+]
 
 const normalizarTexto = (texto) =>
   texto
@@ -12,23 +77,266 @@ const normalizarTexto = (texto) =>
     .toLowerCase()
     .trim()
 
-export default function MapaOperativo() {
-  const tallerBase = useMemo(
-    () => FINCAS.find((f) => f.corredor === 'Base') || FINCAS[0],
-    []
-  )
+const FINCAS_POR_ID = new Map(FINCAS.map((finca) => [finca.id, finca]))
 
-  const [capaMapa, setCapaMapa] = useState('mapa')
+const obtenerPaddingVista = () =>
+  window.innerWidth >= 1024
+    ? { top: 90, bottom: 230, left: 400, right: 90 }
+    : { top: 80, bottom: 260, left: 40, right: 60 }
+
+const nombreCorto = (finca) =>
+  finca.corredor === 'Base' ? 'Taller ASR' : finca.nombre.replace(/^Finca\s+/i, '')
+
+const agregarNombre = (elemento, finca) => {
+  const pill = document.createElement('span')
+  pill.className = 'upcj-nombre'
+  pill.textContent = nombreCorto(finca)
+  elemento.classList.add('upcj-con-nombre')
+  elemento.appendChild(pill)
+}
+
+const estimarRectanguloEtiqueta = (punto, caracteres) => {
+  const ancho = caracteres * 6.6 + 18
+  return {
+    izquierda: punto.x + 12 - SEPARACION_ETIQUETA_PX,
+    derecha: punto.x + 12 + ancho + SEPARACION_ETIQUETA_PX,
+    arriba: punto.y - ALTO_ETIQUETA_PX / 2 - SEPARACION_ETIQUETA_PX,
+    abajo: punto.y + ALTO_ETIQUETA_PX / 2 + SEPARACION_ETIQUETA_PX,
+  }
+}
+
+const rectangulosSeCruzan = (a, b) =>
+  a.izquierda < b.derecha &&
+  a.derecha > b.izquierda &&
+  a.arriba < b.abajo &&
+  a.abajo > b.arriba
+
+const crearFeatureLinea = (geometry) => ({ type: 'Feature', properties: {}, geometry })
+
+const calcularLimites = (coordenadas) => {
+  let minLng = Infinity
+  let minLat = Infinity
+  let maxLng = -Infinity
+  let maxLat = -Infinity
+  coordenadas.forEach(([lng, lat]) => {
+    minLng = Math.min(minLng, lng)
+    minLat = Math.min(minLat, lat)
+    maxLng = Math.max(maxLng, lng)
+    maxLat = Math.max(maxLat, lat)
+  })
+  return [
+    [minLng, minLat],
+    [maxLng, maxLat],
+  ]
+}
+
+const obtenerFincaInicialId = () => {
+  const slug = new URLSearchParams(window.location.search).get('finca')
+  const finca = FINCAS.find((f) => f.slug === slug)
+  return finca ? finca.id : null
+}
+
+const construirEnlaceDirecto = (finca) =>
+  `${window.location.origin}${window.location.pathname}?finca=${finca.slug}`
+
+const etiquetaEstatus = (finca) => {
+  if (finca.corredor === 'Base') {
+    return 'Base'
+  }
+  return finca.verificada ? 'Exacta' : 'Aproximada'
+}
+
+const claseEstatus = (finca) => {
+  if (finca.corredor === 'Base') {
+    return 'border-asr-marino/30 bg-asr-marino/10 text-asr-marino'
+  }
+  return finca.verificada
+    ? 'border-asr-verde/30 bg-asr-verde/10 text-asr-verde'
+    : 'border-[#e5c700] bg-asr-amarillo text-slate-900'
+}
+
+function registrarCapasGeo(map, datos, anillosVisibles) {
+  if (!map || !map.getStyle()) {
+    return
+  }
+
+  try {
+    const visibilidad = anillosVisibles ? 'visible' : 'none'
+
+    asegurarFuente(map, 'anillos', ANILLOS)
+    asegurarFuente(map, 'ruta', datos.ruta)
+    asegurarFuente(map, 'ruta-gps', datos.rutaGps)
+    asegurarFuente(map, 'medicion', datos.medicion)
+
+    if (!map.getLayer('anillos-relleno')) {
+      map.addLayer({
+        id: 'anillos-relleno',
+        type: 'fill',
+        source: 'anillos',
+        layout: { visibility: visibilidad },
+        paint: { 'fill-color': COLORES_ASR.acento, 'fill-opacity': 0.05 },
+      })
+    }
+
+    if (!map.getLayer('anillos-linea')) {
+      map.addLayer({
+        id: 'anillos-linea',
+        type: 'line',
+        source: 'anillos',
+        layout: { visibility: visibilidad },
+        paint: {
+          'line-color': COLORES_ASR.acento,
+          'line-width': 2,
+          'line-opacity': 0.95,
+        },
+      })
+    }
+
+    if (!map.getLayer('ruta-borde')) {
+      map.addLayer({
+        id: 'ruta-borde',
+        type: 'line',
+        source: 'ruta',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': '#ffffff', 'line-width': 6, 'line-opacity': 0.55 },
+      })
+    }
+
+    if (!map.getLayer('ruta')) {
+      map.addLayer({
+        id: 'ruta',
+        type: 'line',
+        source: 'ruta',
+        layout: { 'line-join': 'round' },
+        paint: {
+          'line-color': COLORES_ASR.naranja,
+          'line-width': 3.2,
+          'line-dasharray': SECUENCIA_TRAZO[0],
+        },
+      })
+    }
+
+    if (!map.getLayer('ruta-gps-borde')) {
+      map.addLayer({
+        id: 'ruta-gps-borde',
+        type: 'line',
+        source: 'ruta-gps',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': '#ffffff', 'line-width': 9, 'line-opacity': 0.92 },
+      })
+    }
+
+    if (!map.getLayer('ruta-gps')) {
+      map.addLayer({
+        id: 'ruta-gps',
+        type: 'line',
+        source: 'ruta-gps',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': COLORES_ASR.verde, 'line-width': 5.5 },
+      })
+    }
+
+    if (!map.getLayer('ruta-gps-centro')) {
+      map.addLayer({
+        id: 'ruta-gps-centro',
+        type: 'line',
+        source: 'ruta-gps',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': COLORES_ASR.acento, 'line-width': 2 },
+      })
+    }
+
+    if (!map.getLayer('medicion-borde')) {
+      map.addLayer({
+        id: 'medicion-borde',
+        type: 'line',
+        source: 'medicion',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': COLOR_MEDICION_BORDE, 'line-width': 9, 'line-opacity': 0.9 },
+      })
+    }
+
+    if (!map.getLayer('medicion')) {
+      map.addLayer({
+        id: 'medicion',
+        type: 'line',
+        source: 'medicion',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': COLOR_MEDICION, 'line-width': 5 },
+      })
+    }
+  } catch {
+    return
+  }
+}
+
+function BotonIcono({ onClick, icono: Icono, titulo }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={titulo}
+      aria-label={titulo}
+      className="glass inline-flex shrink-0 items-center justify-center rounded-xl p-2 text-asr-gris transition-all hover:-translate-y-px hover:bg-white hover:text-asr-marino"
+    >
+      <Icono className="h-4 w-4" aria-hidden="true" />
+    </button>
+  )
+}
+
+function BotonControl({ activo, onClick, icono: Icono, children, titulo }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={activo}
+      title={titulo}
+      className={`glass inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-all hover:-translate-y-px sm:text-sm ${
+        activo
+          ? 'border-asr-verde bg-asr-verde text-white'
+          : 'text-asr-gris hover:border-asr-verde/40 hover:bg-white hover:text-asr-marino'
+      }`}
+    >
+      <Icono className="h-4 w-4 shrink-0" aria-hidden="true" />
+      {children}
+    </button>
+  )
+}
+
+export default function MapaOperativo() {
   const [busqueda, setBusqueda] = useState('')
   const [corredor, setCorredor] = useState('Todos')
   const [soloAproximadas, setSoloAproximadas] = useState(false)
-  const [fincaSeleccionadaId, setFincaSeleccionadaId] = useState(null)
+  const [fincaSeleccionadaId, setFincaSeleccionadaId] = useState(obtenerFincaInicialId)
+  const [mapaListo, setMapaListo] = useState(false)
+  const [modo3d, setModo3d] = useState(false)
+  const [orbitando, setOrbitando] = useState(false)
+  const [anillosVisibles, setAnillosVisibles] = useState(false)
+  const [enlaceCopiado, setEnlaceCopiado] = useState(false)
+  const [reportando, setReportando] = useState(false)
+  const [errorReporte, setErrorReporte] = useState('')
+  const [ubicacion, setUbicacion] = useState(null)
+  const [ubicando, setUbicando] = useState(false)
+  const [errorUbicacion, setErrorUbicacion] = useState('')
+  const [rutaGps, setRutaGps] = useState(null)
+  const [medicion, setMedicion] = useState(MEDICION_INICIAL)
+  const [resultadoMedicion, setResultadoMedicion] = useState(null)
 
-  const mapContainerRef = useRef(null)
+  const contenedorRef = useRef(null)
   const mapRef = useRef(null)
-  const tileLayerRef = useRef(null)
-  const markersLayerRef = useRef(null)
-  const cardRefs = useRef({})
+  const marcadoresRef = useRef(new Map())
+  const tallerElRef = useRef(null)
+  const etiquetasAnillosRef = useRef([])
+  const orbitaRef = useRef({ activa: false, frame: 0, espera: 0 })
+  const datosRef = useRef(DATOS_VACIOS)
+  const prioridadRef = useRef({ seleccionId: null, segundaId: null })
+  const colisionesRef = useRef({ frame: 0 })
+  const manejarSeleccionRef = useRef(null)
+  const solicitudUbicacionRef = useRef({ id: 0 })
+  const anillosVisiblesRef = useRef(false)
+  const fincaInicialRef = useRef(fincaSeleccionadaId)
+  const tarjetasRef = useRef({})
+  const copiaTimerRef = useRef(0)
 
   const fincasFiltradas = useMemo(() => {
     const termino = normalizarTexto(busqueda)
@@ -51,117 +359,723 @@ export default function MapaOperativo() {
     [fincasFiltradas, fincaSeleccionadaId]
   )
 
-  useEffect(() => {
-    if (!mapContainerRef.current || mapRef.current) {
-      return
+  const hayRuta = Boolean(fincaSeleccionada && fincaSeleccionada.id !== TALLER.id)
+
+  const fincaOrigenMedicion = FINCAS_POR_ID.get(medicion.origenId) || null
+  const fincaDestinoMedicion = FINCAS_POR_ID.get(medicion.destinoId) || null
+  const claveMedicion =
+    fincaOrigenMedicion && fincaDestinoMedicion
+      ? `${fincaOrigenMedicion.id}:${fincaDestinoMedicion.id}`
+      : null
+  const medicionActual =
+    resultadoMedicion && resultadoMedicion.clave === claveMedicion ? resultadoMedicion : null
+  const midiendoEntreFincas = Boolean(claveMedicion)
+  const calculandoMedicion = midiendoEntreFincas && !medicionActual
+
+  const claveRutaGps =
+    ubicacion && fincaSeleccionada
+      ? `${fincaSeleccionada.id}:${ubicacion.lng},${ubicacion.lat}`
+      : null
+  const rutaGpsActual = rutaGps && rutaGps.clave === claveRutaGps ? rutaGps : null
+  const calculandoRutaGps = Boolean(claveRutaGps) && !rutaGpsActual
+
+  const mostrarReferencia = hayRuta && !ubicacion && !midiendoEntreFincas
+
+  const lineaReferencia = useMemo(
+    () =>
+      mostrarReferencia
+        ? generarLineaGeodesica(
+            TALLER.lng,
+            TALLER.lat,
+            fincaSeleccionada.lng,
+            fincaSeleccionada.lat
+          )
+        : LINEA_VACIA,
+    [mostrarReferencia, fincaSeleccionada]
+  )
+
+  const lineaGps = useMemo(
+    () =>
+      rutaGpsActual && !midiendoEntreFincas
+        ? crearFeatureLinea(rutaGpsActual.geometry)
+        : LINEA_VACIA,
+    [rutaGpsActual, midiendoEntreFincas]
+  )
+
+  const lineaMedicion = useMemo(
+    () => (medicionActual ? crearFeatureLinea(medicionActual.geometry) : LINEA_VACIA),
+    [medicionActual]
+  )
+
+  const detenerOrbita = useCallback(() => {
+    const estado = orbitaRef.current
+    const estabaActiva = estado.activa
+    estado.activa = false
+    window.clearTimeout(estado.espera)
+    window.cancelAnimationFrame(estado.frame)
+    if (estabaActiva) {
+      setOrbitando(false)
     }
+  }, [])
 
-    const map = L.map(mapContainerRef.current, {
-      center: [tallerBase.lat, tallerBase.lng],
-      zoom: 10,
-      zoomControl: true,
-    })
-
-    const markersLayer = L.layerGroup().addTo(map)
-    mapRef.current = map
-    markersLayerRef.current = markersLayer
-
-    const timerId = window.setTimeout(() => {
-      map.invalidateSize()
-    }, 100)
-
-    return () => {
-      window.clearTimeout(timerId)
-      map.remove()
-      mapRef.current = null
-      tileLayerRef.current = null
-      markersLayerRef.current = null
-    }
-  }, [tallerBase.lat, tallerBase.lng])
-
-  useEffect(() => {
+  const resolverColisiones = useCallback(() => {
     const map = mapRef.current
     if (!map) {
       return
     }
+    const { seleccionId, segundaId } = prioridadRef.current
+    const lienzo = map.getCanvas()
+    const ancho = lienzo.clientWidth
+    const alto = lienzo.clientHeight
 
-    if (tileLayerRef.current) {
-      map.removeLayer(tileLayerRef.current)
+    const entradas = []
+    marcadoresRef.current.forEach(({ elemento }, id) => entradas.push({ id, elemento }))
+    if (tallerElRef.current) {
+      entradas.push({ id: TALLER.id, elemento: tallerElRef.current })
     }
 
-    const nextTileLayer = crearTileLayer(capaMapa)
-    nextTileLayer.addTo(map)
-    tileLayerRef.current = nextTileLayer
-  }, [capaMapa])
+    const datos = entradas.map((entrada) => {
+      const finca = FINCAS_POR_ID.get(entrada.id)
+      return { ...entrada, finca, punto: map.project([finca.lng, finca.lat]) }
+    })
 
-  useEffect(() => {
-    const markersLayer = markersLayerRef.current
-    if (!markersLayer) {
-      return
-    }
-
-    markersLayer.clearLayers()
-
-    fincasFiltradas.forEach((finca) => {
-      const esBase = finca.corredor === 'Base'
-      const seleccionada = fincaSeleccionada?.id === finca.id
-      const { fillColor } = obtenerEstiloMarcador(finca)
-
-      if (seleccionada) {
-        L.circleMarker([finca.lat, finca.lng], {
-          radius: esBase ? 17 : 15,
-          color: fillColor,
-          weight: 2,
-          opacity: 0.9,
-          fillColor,
-          fillOpacity: 0.2,
-          interactive: false,
-        }).addTo(markersLayer)
+    const obtenerRango = (id) => {
+      if (id === seleccionId) {
+        return 0
       }
+      if (id === segundaId) {
+        return 1
+      }
+      return id === TALLER.id ? 2 : 3
+    }
 
-      const marker = L.circleMarker([finca.lat, finca.lng], {
-        radius: seleccionada ? (esBase ? 12 : 10.5) : esBase ? 10 : 8,
-        color: '#ffffff',
-        weight: seleccionada ? 3 : 2,
-        opacity: 1,
-        fillColor,
-        fillOpacity: 0.95,
-      })
+    const enVista = ({ x, y }) => x > -80 && x < ancho + 40 && y > -30 && y < alto + 30
+    const visibles = datos.filter((dato) => enVista(dato.punto))
+    const puntos = visibles.map((dato) => ({
+      id: dato.id,
+      rect: {
+        izquierda: dato.punto.x - ANCHO_PUNTO_PX / 2,
+        derecha: dato.punto.x + ANCHO_PUNTO_PX / 2,
+        arriba: dato.punto.y - ANCHO_PUNTO_PX / 2,
+        abajo: dato.punto.y + ANCHO_PUNTO_PX / 2,
+      },
+    }))
 
-      marker.bindTooltip(`${finca.nombre} · ${finca.distanciaTallerKm} km`, {
-        direction: 'top',
-        offset: [0, -8],
-      })
-
-      marker.on('click', () => {
-        setFincaSeleccionadaId(finca.id)
-        const cardEl = cardRefs.current[finca.id]
-        if (cardEl) {
-          cardEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    const ocupados = []
+    const mostrar = new Set()
+    visibles
+      .slice()
+      .sort((a, b) => obtenerRango(a.id) - obtenerRango(b.id))
+      .forEach((dato) => {
+        const rect = estimarRectanguloEtiqueta(dato.punto, nombreCorto(dato.finca).length)
+        const prioritaria = obtenerRango(dato.id) < 2
+        const choca =
+          !prioritaria &&
+          (ocupados.some((ocupado) => rectangulosSeCruzan(rect, ocupado)) ||
+            puntos.some((punto) => punto.id !== dato.id && rectangulosSeCruzan(rect, punto.rect)))
+        if (!choca) {
+          ocupados.push(rect)
+          mostrar.add(dato.id)
         }
       })
 
-      marker.addTo(markersLayer)
+    datos.forEach((dato) => {
+      const pill = dato.elemento.querySelector('.upcj-nombre')
+      if (pill) {
+        pill.classList.toggle('upcj-nombre-oculto', !mostrar.has(dato.id))
+      }
     })
-  }, [fincasFiltradas, fincaSeleccionada])
+  }, [])
 
-  const seleccionarFincaDesdeLista = (finca) => {
-    setFincaSeleccionadaId(finca.id)
-    if (mapRef.current) {
-      mapRef.current.setView(
-        [finca.lat, finca.lng],
-        Math.max(mapRef.current.getZoom(), 12),
-        { animate: true }
+  const programarColisiones = useCallback(() => {
+    const estado = colisionesRef.current
+    if (estado.frame) {
+      return
+    }
+    estado.frame = window.requestAnimationFrame(() => {
+      estado.frame = 0
+      resolverColisiones()
+    })
+  }, [resolverColisiones])
+
+  const volarAFinca = useCallback(
+    (finca) => {
+      const map = mapRef.current
+      if (!map) {
+        return
+      }
+      detenerOrbita()
+      map.flyTo({
+        center: [finca.lng, finca.lat],
+        zoom: VUELO_FINCA.zoom,
+        pitch: VUELO_FINCA.pitch,
+        bearing: VUELO_FINCA.bearing,
+        speed: VUELO_FINCA.speed,
+        curve: VUELO_FINCA.curve,
+        essential: true,
+      })
+    },
+    [detenerOrbita]
+  )
+
+  const seleccionarFinca = useCallback(
+    (finca) => {
+      setFincaSeleccionadaId(finca.id)
+      setErrorReporte('')
+      setEnlaceCopiado(false)
+      volarAFinca(finca)
+      const tarjeta = tarjetasRef.current[finca.id]
+      if (tarjeta) {
+        tarjeta.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      }
+    },
+    [volarAFinca]
+  )
+
+  useEffect(() => {
+    if (!contenedorRef.current) {
+      return undefined
+    }
+
+    const orbita = orbitaRef.current
+    const colisiones = colisionesRef.current
+    const solicitudUbicacion = solicitudUbicacionRef.current
+    const marcadores = marcadoresRef.current
+    const fincaInicial = FINCAS.find((f) => f.id === fincaInicialRef.current)
+
+    const contenedor = contenedorRef.current
+    const map = crearMapa(contenedor, {
+      centro: [TALLER.lng, TALLER.lat],
+      zoom: 10,
+    })
+    mapRef.current = map
+
+    const observador = new ResizeObserver(() => {
+      if (mapRef.current) {
+        mapRef.current.resize()
+      }
+    })
+    observador.observe(contenedor)
+
+    const alCargarEstilo = () => {
+      registrarCapasGeo(map, datosRef.current, anillosVisiblesRef.current)
+    }
+    const alInteractuar = () => detenerOrbita()
+    const alCambiarPitch = () => setModo3d(map.getPitch() > 1)
+
+    map.on('style.load', alCargarEstilo)
+    map.on('pitchend', alCambiarPitch)
+    map.on('mousedown', alInteractuar)
+    map.on('touchstart', alInteractuar)
+    map.on('wheel', alInteractuar)
+    map.on('move', programarColisiones)
+    map.on('zoom', programarColisiones)
+    map.on('resize', programarColisiones)
+    const alCargar = () => {
+      if (map.isStyleLoaded()) {
+        registrarCapasGeo(map, datosRef.current, anillosVisiblesRef.current)
+      }
+      map.resize()
+      setMapaListo(true)
+      if (fincaInicial) {
+        volarAFinca(fincaInicial)
+      }
+      programarColisiones()
+    }
+    map.on('load', alCargar)
+
+    const elementoTaller = crearElementoMarcador({
+      color: COLORES_ASR.marino,
+      titulo: TALLER.nombre,
+      etiqueta: TALLER.nombre,
+      base: true,
+      pulso: true,
+    })
+    agregarNombre(elementoTaller, TALLER)
+    elementoTaller.addEventListener('click', (evento) => {
+      evento.stopPropagation()
+      manejarSeleccionRef.current(TALLER)
+    })
+    tallerElRef.current = elementoTaller
+    const marcadorTaller = crearMarcador(elementoTaller, [TALLER.lng, TALLER.lat]).addTo(
+      map
+    )
+
+    const etiquetasAnillos = RADIOS_ANILLOS_KM.map((radio) => {
+      const elemento = document.createElement('div')
+      elemento.className = 'upcj-anillo-etiqueta'
+      elemento.textContent = `${radio} km`
+      elemento.style.display = anillosVisiblesRef.current ? 'block' : 'none'
+      return crearMarcador(elemento, [
+        TALLER.lng,
+        TALLER.lat + radio / KM_POR_GRADO_LAT,
+      ]).addTo(map)
+    })
+    etiquetasAnillosRef.current = etiquetasAnillos
+
+    return () => {
+      observador.disconnect()
+      map.off('style.load', alCargarEstilo)
+      map.off('pitchend', alCambiarPitch)
+      map.off('mousedown', alInteractuar)
+      map.off('touchstart', alInteractuar)
+      map.off('wheel', alInteractuar)
+      map.off('move', programarColisiones)
+      map.off('zoom', programarColisiones)
+      map.off('resize', programarColisiones)
+      map.off('load', alCargar)
+      window.clearTimeout(orbita.espera)
+      window.cancelAnimationFrame(orbita.frame)
+      window.cancelAnimationFrame(colisiones.frame)
+      colisiones.frame = 0
+      solicitudUbicacion.id += 1
+      orbita.activa = false
+      window.clearTimeout(copiaTimerRef.current)
+      marcadores.forEach(({ marcador }) => marcador.remove())
+      marcadores.clear()
+      etiquetasAnillos.forEach((marcador) => marcador.remove())
+      etiquetasAnillosRef.current = []
+      marcadorTaller.remove()
+      tallerElRef.current = null
+      map.remove()
+      mapRef.current = null
+      setMapaListo(false)
+    }
+  }, [detenerOrbita, programarColisiones, volarAFinca])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) {
+      return undefined
+    }
+
+    const marcadores = marcadoresRef.current
+
+    fincasFiltradas
+      .filter((finca) => finca.id !== TALLER.id)
+      .forEach((finca) => {
+        const { fillColor } = obtenerEstiloMarcador(finca)
+        const elemento = crearElementoMarcador({
+          color: fillColor,
+          titulo: finca.nombre,
+          etiqueta: `${finca.nombre} · ${finca.distanciaTallerKm} km`,
+        })
+        agregarNombre(elemento, finca)
+        elemento.addEventListener('click', (evento) => {
+          evento.stopPropagation()
+          manejarSeleccionRef.current(finca)
+        })
+        const marcador = crearMarcador(elemento, [finca.lng, finca.lat]).addTo(map)
+        marcadores.set(finca.id, { marcador, elemento })
+      })
+    programarColisiones()
+
+    return () => {
+      marcadores.forEach(({ marcador }) => marcador.remove())
+      marcadores.clear()
+    }
+  }, [fincasFiltradas, programarColisiones])
+
+  useEffect(() => {
+    const segundaId = medicion.destinoId
+    prioridadRef.current = { seleccionId: fincaSeleccionadaId, segundaId }
+    marcadoresRef.current.forEach(({ elemento }, id) => {
+      const activo = id === fincaSeleccionadaId
+      elemento.classList.toggle('upcj-activo', activo)
+      elemento.classList.toggle('upcj-pulso', activo)
+      elemento.classList.toggle('upcj-segundo', id === segundaId)
+    })
+    if (tallerElRef.current) {
+      tallerElRef.current.classList.toggle('upcj-activo', fincaSeleccionadaId === TALLER.id)
+      tallerElRef.current.classList.toggle('upcj-segundo', segundaId === TALLER.id)
+    }
+    programarColisiones()
+  }, [fincaSeleccionadaId, fincasFiltradas, mapaListo, medicion.destinoId, programarColisiones])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ubicacion) {
+      return undefined
+    }
+    const elemento = crearElementoMarcador({
+      color: COLOR_OPERADOR,
+      titulo: 'Tu ubicación',
+      etiqueta: 'Tu ubicación',
+      pulso: true,
+      clase: 'upcj-operador',
+    })
+    const marcador = crearMarcador(elemento, [ubicacion.lng, ubicacion.lat]).addTo(map)
+    return () => marcador.remove()
+  }, [ubicacion, mapaListo])
+
+  useEffect(() => {
+    if (!ubicacion || !fincaSeleccionada) {
+      return undefined
+    }
+    const fincaDestino = fincaSeleccionada
+    const clave = `${fincaDestino.id}:${ubicacion.lng},${ubicacion.lat}`
+    const controlador = new AbortController()
+    obtenerRutaSugerida(
+      ubicacion.lng,
+      ubicacion.lat,
+      fincaDestino.lng,
+      fincaDestino.lat,
+      controlador.signal
+    )
+      .then((resultado) => {
+        if (!controlador.signal.aborted) {
+          setRutaGps({ clave, ...resultado })
+        }
+      })
+      .catch(() => undefined)
+    return () => controlador.abort()
+  }, [ubicacion, fincaSeleccionada])
+
+  useEffect(() => {
+    const origen = FINCAS_POR_ID.get(medicion.origenId)
+    const destino = FINCAS_POR_ID.get(medicion.destinoId)
+    if (!origen || !destino) {
+      return undefined
+    }
+    const clave = `${origen.id}:${destino.id}`
+    const controlador = new AbortController()
+    const ajustarVista = (extra) => {
+      const map = mapRef.current
+      if (!map) {
+        return
+      }
+      detenerOrbita()
+      map.fitBounds(
+        calcularLimites([[origen.lng, origen.lat], [destino.lng, destino.lat], ...extra]),
+        { padding: obtenerPaddingVista(), duration: 1100, pitch: 0, bearing: 0, maxZoom: 15 }
       )
     }
+    ajustarVista([])
+    obtenerRutaSugerida(origen.lng, origen.lat, destino.lng, destino.lat, controlador.signal)
+      .then((resultado) => {
+        if (controlador.signal.aborted) {
+          return
+        }
+        setResultadoMedicion({ clave, ...resultado })
+        ajustarVista(resultado.geometry.coordinates)
+      })
+      .catch(() => undefined)
+    return () => controlador.abort()
+  }, [medicion.origenId, medicion.destinoId, detenerOrbita])
+
+  useEffect(() => {
+    const map = mapRef.current
+    anillosVisiblesRef.current = anillosVisibles
+    if (!map) {
+      return
+    }
+    const visibilidad = anillosVisibles ? 'visible' : 'none'
+    if (map.isStyleLoaded()) {
+      try {
+        ;['anillos-relleno', 'anillos-linea'].forEach((id) => {
+          if (map.getLayer(id)) {
+            map.setLayoutProperty(id, 'visibility', visibilidad)
+          }
+        })
+      } catch {
+        return
+      }
+    }
+    etiquetasAnillosRef.current.forEach((marcador) => {
+      marcador.getElement().style.display = anillosVisibles ? 'block' : 'none'
+    })
+  }, [anillosVisibles, mapaListo])
+
+  useEffect(() => {
+    datosRef.current = { ruta: lineaReferencia, rutaGps: lineaGps, medicion: lineaMedicion }
+    const map = mapRef.current
+    if (!map || !map.isStyleLoaded()) {
+      return
+    }
+    try {
+      ;[
+        ['ruta', lineaReferencia],
+        ['ruta-gps', lineaGps],
+        ['medicion', lineaMedicion],
+      ].forEach(([id, datos]) => {
+        const fuente = map.getSource(id)
+        if (fuente) {
+          fuente.setData(datos)
+        }
+      })
+    } catch {
+      return
+    }
+  }, [lineaReferencia, lineaGps, lineaMedicion, mapaListo])
+
+  useEffect(() => {
+    if (!mapaListo || !mostrarReferencia) {
+      return undefined
+    }
+    let frame = 0
+    let pasoActual = -1
+    const animar = (ahora) => {
+      const map = mapRef.current
+      if (map && map.isStyleLoaded() && map.getLayer('ruta')) {
+        const paso = Math.floor((ahora / 60) % SECUENCIA_TRAZO.length)
+        if (paso !== pasoActual) {
+          pasoActual = paso
+          try {
+            map.setPaintProperty('ruta', 'line-dasharray', SECUENCIA_TRAZO[paso])
+          } catch {
+            return
+          }
+        }
+      }
+      frame = window.requestAnimationFrame(animar)
+    }
+    frame = window.requestAnimationFrame(animar)
+    return () => window.cancelAnimationFrame(frame)
+  }, [mapaListo, mostrarReferencia])
+
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    const finca = FINCAS.find((f) => f.id === fincaSeleccionadaId)
+    if (finca) {
+      url.searchParams.set('finca', finca.slug)
+    } else {
+      url.searchParams.delete('finca')
+    }
+    window.history.replaceState(null, '', url)
+  }, [fincaSeleccionadaId])
+
+  const iniciarBucleOrbita = useCallback(() => {
+    const estado = orbitaRef.current
+    if (!estado.activa || !mapRef.current) {
+      return
+    }
+    window.cancelAnimationFrame(estado.frame)
+    let previo = performance.now()
+    const paso = (ahora) => {
+      const map = mapRef.current
+      if (!estado.activa || !map) {
+        return
+      }
+      const delta = ahora - previo
+      previo = ahora
+      map.setBearing((map.getBearing() + delta * 0.008) % 360)
+      estado.frame = window.requestAnimationFrame(paso)
+    }
+    estado.frame = window.requestAnimationFrame(paso)
+  }, [])
+
+  const alternarOrbita = () => {
+    const map = mapRef.current
+    if (!map) {
+      return
+    }
+    if (orbitaRef.current.activa) {
+      detenerOrbita()
+      return
+    }
+    const objetivo = fincaSeleccionada || TALLER
+    orbitaRef.current.activa = true
+    setOrbitando(true)
+    map.stop()
+    map.easeTo({
+      center: [objetivo.lng, objetivo.lat],
+      zoom: Math.max(map.getZoom(), 14),
+      pitch: map.getPitch() < 20 ? VUELO_FINCA.pitch : map.getPitch(),
+      duration: 900,
+    })
+    orbitaRef.current.espera = window.setTimeout(iniciarBucleOrbita, 950)
+  }
+
+  const alternar3d = () => {
+    const map = mapRef.current
+    if (!map) {
+      return
+    }
+    map.easeTo({ pitch: map.getPitch() > 1 ? 0 : VUELO_FINCA.pitch, duration: 900 })
   }
 
   const centrarEnTaller = () => {
-    if (mapRef.current) {
-      mapRef.current.setView([tallerBase.lat, tallerBase.lng], 10, {
-        animate: true,
-      })
+    const map = mapRef.current
+    if (!map) {
+      return
     }
+    detenerOrbita()
+    map.flyTo({
+      center: [TALLER.lng, TALLER.lat],
+      zoom: 10,
+      pitch: 0,
+      bearing: 0,
+      speed: VUELO_FINCA.speed,
+      curve: VUELO_FINCA.curve,
+      essential: true,
+    })
+  }
+
+  const cerrarFicha = () => {
+    setFincaSeleccionadaId(null)
+    setErrorReporte('')
+    setMedicion(MEDICION_INICIAL)
+    detenerOrbita()
+  }
+
+  const manejarSeleccionFinca = (finca) => {
+    if (!medicion.activa) {
+      seleccionarFinca(finca)
+      return
+    }
+    if (!medicion.origenId) {
+      setMedicion({ activa: true, origenId: finca.id, destinoId: null })
+      seleccionarFinca(finca)
+      return
+    }
+    if (finca.id !== medicion.origenId) {
+      setMedicion((previo) => ({ ...previo, destinoId: finca.id }))
+    }
+  }
+
+  useEffect(() => {
+    manejarSeleccionRef.current = manejarSeleccionFinca
+  })
+
+  const iniciarMedicion = (origenId) => {
+    detenerOrbita()
+    setMedicion({ activa: true, origenId, destinoId: null })
+  }
+
+  const cerrarMedicion = () => setMedicion(MEDICION_INICIAL)
+
+  const alternarMedicion = () => {
+    if (medicion.activa) {
+      cerrarMedicion()
+      return
+    }
+    iniciarMedicion(fincaSeleccionada ? fincaSeleccionada.id : null)
+  }
+
+  const solicitarUbicacion = () => {
+    if (!navigator.geolocation) {
+      setErrorUbicacion('Este dispositivo no permite geolocalización.')
+      return
+    }
+    const solicitud = solicitudUbicacionRef.current
+    solicitud.id += 1
+    const idActual = solicitud.id
+    setUbicando(true)
+    setErrorUbicacion('')
+    navigator.geolocation.getCurrentPosition(
+      (posicion) => {
+        if (solicitud.id !== idActual) {
+          return
+        }
+        const nueva = { lng: posicion.coords.longitude, lat: posicion.coords.latitude }
+        setUbicando(false)
+        setUbicacion(nueva)
+        const map = mapRef.current
+        if (map && !prioridadRef.current.seleccionId) {
+          detenerOrbita()
+          map.easeTo({ center: [nueva.lng, nueva.lat], zoom: Math.max(map.getZoom(), 12) })
+        }
+      },
+      (error) => {
+        if (solicitud.id !== idActual) {
+          return
+        }
+        setUbicando(false)
+        setErrorUbicacion(
+          error.code === error.PERMISSION_DENIED
+            ? 'Permiso de ubicación denegado. Actívalo para ver tu ruta.'
+            : 'No se pudo obtener tu ubicación. Intenta de nuevo.'
+        )
+      },
+      OPCIONES_GPS
+    )
+  }
+
+  const quitarUbicacion = () => {
+    solicitudUbicacionRef.current.id += 1
+    setUbicando(false)
+    setUbicacion(null)
+    setRutaGps(null)
+    setErrorUbicacion('')
+  }
+
+  const alternarUbicacion = () => {
+    const map = mapRef.current
+    if (ubicacion && map) {
+      detenerOrbita()
+      map.flyTo({
+        center: [ubicacion.lng, ubicacion.lat],
+        zoom: Math.max(map.getZoom(), 13),
+        essential: true,
+      })
+      return
+    }
+    if (!ubicando) {
+      solicitarUbicacion()
+    }
+  }
+
+  const copiarEnlace = async () => {
+    if (!fincaSeleccionada) {
+      return
+    }
+    const enlace = construirEnlaceDirecto(fincaSeleccionada)
+    try {
+      await navigator.clipboard.writeText(enlace)
+    } catch {
+      const area = document.createElement('textarea')
+      area.value = enlace
+      area.style.position = 'fixed'
+      area.style.opacity = '0'
+      document.body.appendChild(area)
+      area.select()
+      document.execCommand('copy')
+      document.body.removeChild(area)
+    }
+    setEnlaceCopiado(true)
+    window.clearTimeout(copiaTimerRef.current)
+    copiaTimerRef.current = window.setTimeout(() => setEnlaceCopiado(false), 2200)
+  }
+
+  const reportarPinExacto = () => {
+    if (!fincaSeleccionada) {
+      return
+    }
+    if (!navigator.geolocation) {
+      setErrorReporte('Este dispositivo no permite geolocalización.')
+      return
+    }
+    setReportando(true)
+    setErrorReporte('')
+    navigator.geolocation.getCurrentPosition(
+      (posicion) => {
+        const lat = posicion.coords.latitude.toFixed(6)
+        const lng = posicion.coords.longitude.toFixed(6)
+        const texto = [
+          '*Reporte de pin exacto - UPCJ*',
+          `Finca: ${fincaSeleccionada.nombre}`,
+          `Coordenadas exactas: ${lat}, ${lng}`,
+          `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`,
+        ].join('\n')
+        const url = `https://wa.me/?text=${encodeURIComponent(texto)}`
+        const ventana = window.open(url, '_blank')
+        if (ventana) {
+          ventana.opener = null
+        } else {
+          window.location.href = url
+        }
+        setReportando(false)
+      },
+      (error) => {
+        setReportando(false)
+        setErrorReporte(
+          error.code === error.PERMISSION_DENIED
+            ? 'Permiso de ubicación denegado. Actívalo para reportar el pin.'
+            : 'No se pudo obtener tu ubicación. Intenta de nuevo en el punto exacto.'
+        )
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+    )
   }
 
   const limpiarFiltros = () => {
@@ -170,42 +1084,352 @@ export default function MapaOperativo() {
     setSoloAproximadas(false)
   }
 
-  const hayFiltrosActivos =
-    busqueda.trim() !== '' || corredor !== 'Todos' || soloAproximadas
+  const hayFiltrosActivos = busqueda.trim() !== '' || corredor !== 'Todos' || soloAproximadas
+
+  const tiempoEstimado = fincaSeleccionada
+    ? formatearTiempo(estimarTiempoMinutos(fincaSeleccionada.distanciaTallerKm))
+    : ''
 
   return (
-    <section className="space-y-4">
-      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm sm:p-4">
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-12 md:items-center">
-          <div className="md:col-span-5">
+    <section className="relative flex flex-col gap-3 lg:block lg:h-[calc(100vh-92px)] lg:min-h-[580px]">
+      <div className="relative h-[calc(100vh-92px)] min-h-[580px] w-full overflow-hidden rounded-2xl border border-[#E2E8F0] shadow-[0_14px_38px_-16px_rgba(0,58,112,0.3)] lg:absolute lg:inset-0 lg:h-full">
+        <div ref={contenedorRef} className="absolute inset-0 h-full w-full" />
+
+        <div className="absolute top-3 right-3 left-3 z-10 flex gap-2 overflow-x-auto pb-1 lg:top-4 lg:right-4 lg:left-auto lg:flex-col lg:items-end lg:overflow-visible lg:pb-0">
+          <BotonControl
+            activo={modo3d}
+            onClick={alternar3d}
+            icono={Box}
+            titulo="Alternar vista 3D / 2D"
+          >
+            {modo3d ? '3D' : '2D'}
+          </BotonControl>
+          <BotonControl
+            activo={orbitando}
+            onClick={alternarOrbita}
+            icono={Orbit}
+            titulo="Rotación suave alrededor de la finca"
+          >
+            Órbita 360°
+          </BotonControl>
+          <BotonControl
+            activo={anillosVisibles}
+            onClick={() => setAnillosVisibles((previo) => !previo)}
+            icono={Route}
+            titulo="Anillos de 10 a 50 km desde el Taller"
+          >
+            Anillos KM
+          </BotonControl>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <BotonControl
+              activo={Boolean(ubicacion)}
+              onClick={alternarUbicacion}
+              icono={ubicando ? Loader2 : LocateFixed}
+              titulo="Mostrar mi ubicación en el mapa"
+            >
+              {ubicando ? 'Ubicando...' : 'Mi ubicación'}
+            </BotonControl>
+            {ubicacion && (
+              <>
+                <BotonIcono
+                  onClick={solicitarUbicacion}
+                  icono={RefreshCw}
+                  titulo="Actualizar mi ubicación"
+                />
+                <BotonIcono onClick={quitarUbicacion} icono={X} titulo="Quitar mi ubicación" />
+              </>
+            )}
+          </div>
+          <BotonControl
+            activo={medicion.activa}
+            onClick={alternarMedicion}
+            icono={Ruler}
+            titulo="Medir distancia y ruta entre dos fincas"
+          >
+            Entre fincas
+          </BotonControl>
+          <BotonControl
+            activo={false}
+            onClick={centrarEnTaller}
+            icono={Crosshair}
+            titulo="Volver a la vista general del Taller"
+          >
+            Centrar Taller
+          </BotonControl>
+        </div>
+
+        {(medicion.activa && !midiendoEntreFincas) || errorUbicacion ? (
+          <div className="absolute top-[3.6rem] right-3 left-3 z-20 flex flex-col gap-2 lg:top-4 lg:right-auto lg:left-[22.5rem] lg:w-[26rem]">
+            {medicion.activa && !midiendoEntreFincas && (
+              <div
+                role="status"
+                className="flex items-center justify-between gap-2 rounded-xl border border-[#e5c700] bg-asr-amarillo px-3 py-2 text-xs font-semibold text-slate-900 shadow-md"
+              >
+                <span className="flex items-center gap-1.5">
+                  <Ruler className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  {fincaOrigenMedicion
+                    ? 'Selecciona la finca destino en el mapa o listado'
+                    : 'Selecciona la finca origen en el mapa o listado'}
+                </span>
+                <button
+                  type="button"
+                  onClick={cerrarMedicion}
+                  aria-label="Cancelar medición"
+                  className="shrink-0 rounded-lg p-1 hover:bg-black/10"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+            {errorUbicacion && (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-2 rounded-xl border border-asr-naranja/50 bg-white px-3 py-2 text-xs font-semibold text-[#a8501f] shadow-md"
+              >
+                <span>{errorUbicacion}</span>
+                <button
+                  type="button"
+                  onClick={() => setErrorUbicacion('')}
+                  aria-label="Cerrar aviso"
+                  className="shrink-0 rounded-lg p-1 hover:bg-asr-naranja/10"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        {midiendoEntreFincas ? (
+          <div className="glass-strong absolute right-14 bottom-3 left-3 z-10 max-h-[42vh] overflow-y-auto rounded-2xl p-3.5 lg:right-auto lg:bottom-4 lg:left-[22.5rem] lg:w-[24rem]">
+            <span className="text-[11px] font-semibold tracking-wider text-asr-verde uppercase">
+              Medición entre fincas
+            </span>
+            <div className="mt-1 flex items-center gap-2 text-sm font-bold text-asr-marino">
+              <span className="min-w-0 truncate">{fincaOrigenMedicion.nombre}</span>
+              <ArrowRight className="h-4 w-4 shrink-0 text-asr-verde" aria-hidden="true" />
+              <span className="min-w-0 truncate">{fincaDestinoMedicion.nombre}</span>
+            </div>
+
+            {calculandoMedicion ? (
+              <p className="mt-3 flex items-center gap-2 rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5 text-xs font-medium text-asr-gris">
+                <Loader2 className="h-4 w-4 animate-spin text-asr-verde" aria-hidden="true" />
+                Calculando ruta sugerida...
+              </p>
+            ) : (
+              <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
+                <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5">
+                  <p className="flex items-center gap-1 font-medium text-asr-gris">
+                    <Route className="h-3 w-3 text-asr-verde" aria-hidden="true" />
+                    Distancia sugerida
+                  </p>
+                  <p className="mt-0.5 font-semibold text-asr-marino">
+                    {medicionActual.distanciaKm} km
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5">
+                  <p className="flex items-center gap-1 font-medium text-asr-gris">
+                    <Clock className="h-3 w-3 text-asr-verde" aria-hidden="true" />
+                    Tiempo aprox.
+                  </p>
+                  <p className="mt-0.5 font-semibold text-asr-marino">
+                    {formatearTiempo(medicionActual.duracionMin)}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5">
+                  <p className="font-medium text-asr-gris">Tipo</p>
+                  <p
+                    className={`mt-0.5 inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                      medicionActual.esCarretera
+                        ? 'border-asr-verde/30 bg-asr-verde/10 text-asr-verde'
+                        : 'border-[#e5c700] bg-asr-amarillo text-slate-900'
+                    }`}
+                  >
+                    {medicionActual.esCarretera ? 'Por carretera' : 'Línea directa'}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            <div className="mt-3 flex flex-col gap-2">
+              <a
+                href={`https://www.google.com/maps/dir/?api=1&origin=${fincaOrigenMedicion.lat},${fincaOrigenMedicion.lng}&destination=${fincaDestinoMedicion.lat},${fincaDestinoMedicion.lng}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-asr-verde px-3.5 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-[#00733d]"
+              >
+                <Navigation className="h-4 w-4" aria-hidden="true" />
+                Ver ruta en Google Maps
+              </a>
+              <button
+                type="button"
+                onClick={cerrarMedicion}
+                className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#E2E8F0] bg-white px-3.5 py-2 text-sm font-semibold text-asr-gris transition-colors hover:bg-slate-50 hover:text-asr-marino"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+                Cerrar medición
+              </button>
+            </div>
+          </div>
+        ) : fincaSeleccionada ? (
+          <div className="glass-strong absolute right-14 bottom-3 left-3 z-10 max-h-[42vh] overflow-y-auto rounded-2xl p-3.5 lg:right-auto lg:bottom-4 lg:left-[22.5rem] lg:w-[24rem]">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <span className="text-[11px] font-semibold tracking-wider text-asr-verde uppercase">
+                  Ficha de ubicación
+                </span>
+                <h2 className="truncate text-lg font-bold text-asr-marino">
+                  {fincaSeleccionada.nombre}
+                </h2>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <span
+                  className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${claseEstatus(fincaSeleccionada)}`}
+                >
+                  {etiquetaEstatus(fincaSeleccionada)}
+                </span>
+                <button
+                  type="button"
+                  onClick={cerrarFicha}
+                  aria-label="Cerrar ficha"
+                  className="rounded-lg p-1 text-asr-gris-claro transition-colors hover:bg-slate-100 hover:text-asr-gris"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <dl className="mt-3 grid grid-cols-3 gap-2 text-xs">
+              <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5">
+                <dt className="flex items-center gap-1 font-medium text-asr-gris">
+                  <MapPin className="h-3 w-3 text-asr-verde" aria-hidden="true" />
+                  Corredor
+                </dt>
+                <dd className="mt-0.5 font-semibold text-asr-marino">
+                  {fincaSeleccionada.corredor}
+                </dd>
+              </div>
+              <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5">
+                <dt className="flex items-center gap-1 font-medium text-asr-gris">
+                  <Route className="h-3 w-3 text-asr-verde" aria-hidden="true" />
+                  Distancia
+                </dt>
+                <dd className="mt-0.5 font-semibold text-asr-marino">
+                  {fincaSeleccionada.distanciaTallerKm} km
+                </dd>
+              </div>
+              <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5">
+                <dt className="flex items-center gap-1 font-medium text-asr-gris">
+                  <Clock className="h-3 w-3 text-asr-verde" aria-hidden="true" />
+                  Tiempo aprox.
+                </dt>
+                <dd className="mt-0.5 font-semibold text-asr-marino">{tiempoEstimado}</dd>
+              </div>
+            </dl>
+
+            {ubicacion && (
+              <div className="mt-2 rounded-xl border border-asr-verde/40 bg-asr-verde/10 p-2.5 text-xs">
+                {calculandoRutaGps ? (
+                  <p className="flex items-center gap-1.5 font-semibold text-asr-verde">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    Calculando ruta desde tu ubicación...
+                  </p>
+                ) : (
+                  <p className="flex flex-wrap items-center gap-x-1.5 font-bold text-asr-verde">
+                    <LocateFixed className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    Desde tu ubicación: {rutaGpsActual.distanciaKm} km · ~
+                    {formatearTiempo(rutaGpsActual.duracionMin)} (ruta sugerida)
+                    {!rutaGpsActual.esCarretera && (
+                      <span className="rounded-full border border-[#e5c700] bg-asr-amarillo px-2 py-0.5 text-[10px] font-semibold text-slate-900">
+                        Línea directa
+                      </span>
+                    )}
+                  </p>
+                )}
+                <p className="mt-1 text-[11px] text-asr-gris">
+                  Referencia visual · Usa Google Maps para navegación precisa
+                </p>
+              </div>
+            )}
+
+            <div className="mt-3 flex flex-col gap-2">
+              <a
+                href={fincaSeleccionada.mapsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-asr-verde px-3.5 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-[#00733d]"
+              >
+                <Navigation className="h-4 w-4" aria-hidden="true" />
+                Cómo llegar en Google Maps
+              </a>
+              <button
+                type="button"
+                onClick={() =>
+                  medicion.activa ? cerrarMedicion() : iniciarMedicion(fincaSeleccionada.id)
+                }
+                className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#e5c700] bg-asr-amarillo/30 px-3.5 py-2 text-sm font-semibold text-slate-900 transition-colors hover:bg-asr-amarillo/60"
+              >
+                <Ruler className="h-4 w-4" aria-hidden="true" />
+                {medicion.activa ? 'Cancelar medición' : 'Medir a otra finca'}
+              </button>
+              <button
+                type="button"
+                onClick={copiarEnlace}
+                className="inline-flex items-center justify-center gap-2 rounded-xl border border-asr-verde/35 bg-white px-3.5 py-2 text-sm font-semibold text-asr-verde transition-colors hover:bg-asr-verde/5"
+              >
+                {enlaceCopiado ? (
+                  <Check className="h-4 w-4 text-asr-verde" aria-hidden="true" />
+                ) : (
+                  <Link2 className="h-4 w-4" aria-hidden="true" />
+                )}
+                {enlaceCopiado ? 'Enlace copiado' : 'Copiar enlace directo'}
+              </button>
+              {!fincaSeleccionada.verificada && (
+                <button
+                  type="button"
+                  onClick={reportarPinExacto}
+                  disabled={reportando}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-asr-naranja/50 bg-asr-naranja/10 px-3.5 py-2 text-sm font-semibold text-[#a8501f] transition-colors hover:bg-asr-naranja/20 disabled:opacity-60"
+                >
+                  <Send className="h-4 w-4" aria-hidden="true" />
+                  {reportando ? 'Obteniendo ubicación...' : 'Reportar pin exacto (Supervisor)'}
+                </button>
+              )}
+              {errorReporte && (
+                <p className="rounded-lg bg-asr-naranja/10 px-3 py-2 text-xs font-medium text-[#a8501f]">
+                  {errorReporte}
+                </p>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="glass absolute right-14 bottom-3 left-3 z-10 rounded-2xl px-4 py-2.5 text-xs text-asr-gris lg:right-auto lg:bottom-4 lg:left-[22.5rem] lg:w-auto">
+            Selecciona una finca en el mapa o en la lista para volar hasta ella.
+          </div>
+        )}
+      </div>
+
+      <aside className="glass-strong z-10 flex flex-col overflow-hidden rounded-2xl lg:absolute lg:top-4 lg:bottom-4 lg:left-4 lg:w-80">
+        <div className="space-y-2.5 border-b border-[#E2E8F0] p-3.5">
+          <div className="relative">
             <label htmlFor="buscador-fincas" className="sr-only">
               Buscar finca por nombre
             </label>
-            <div className="relative">
-              <svg
-                className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400"
-                viewBox="0 0 20 20"
-                fill="currentColor"
-                aria-hidden="true"
-              >
-                <path
-                  fillRule="evenodd"
-                  d="M9 3.5a5.5 5.5 0 100 11 5.5 5.5 0 000-11zM2 9a7 7 0 1112.452 4.391l3.328 3.329a.75.75 0 11-1.06 1.06l-3.329-3.328A7 7 0 012 9z"
-                  clipRule="evenodd"
-                />
-              </svg>
-              <input
-                id="buscador-fincas"
-                type="search"
-                value={busqueda}
-                onChange={(e) => setBusqueda(e.target.value)}
-                placeholder="Buscar finca por nombre..."
-                className="w-full rounded-lg border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/20 focus:outline-none"
-              />
-            </div>
+            <Search
+              className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-asr-gris-claro"
+              aria-hidden="true"
+            />
+            <input
+              id="buscador-fincas"
+              type="search"
+              value={busqueda}
+              onChange={(e) => setBusqueda(e.target.value)}
+              placeholder="Buscar finca por nombre..."
+              className="w-full rounded-xl border border-[#E2E8F0] bg-white py-2 pr-3 pl-9 text-sm text-slate-800 placeholder:text-asr-gris-claro focus:border-asr-verde focus:ring-2 focus:ring-asr-verde/20 focus:outline-none"
+            />
           </div>
 
-          <div className="md:col-span-3">
+          <div className="flex items-center gap-2">
             <label htmlFor="filtro-corredor" className="sr-only">
               Corredor
             </label>
@@ -213,7 +1437,7 @@ export default function MapaOperativo() {
               id="filtro-corredor"
               value={corredor}
               onChange={(e) => setCorredor(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/20 focus:outline-none"
+              className="min-w-0 flex-1 rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-sm text-slate-800 focus:border-asr-verde focus:ring-2 focus:ring-asr-verde/20 focus:outline-none"
             >
               {CORREDORES.map((opcion) => (
                 <option key={opcion} value={opcion}>
@@ -221,263 +1445,112 @@ export default function MapaOperativo() {
                 </option>
               ))}
             </select>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 md:col-span-4 md:justify-end">
             <button
               type="button"
               aria-pressed={soloAproximadas}
-              onClick={() => setSoloAproximadas((prev) => !prev)}
-              className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition-colors ${
+              onClick={() => setSoloAproximadas((previo) => !previo)}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
                 soloAproximadas
-                  ? 'border-amber-500 bg-amber-50 text-amber-900 shadow-xs'
-                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  ? 'border-[#e5c700] bg-asr-amarillo text-slate-900'
+                  : 'border-asr-verde/30 bg-white text-asr-gris hover:border-asr-verde/60 hover:text-asr-marino'
               }`}
             >
               <span
-                className={`h-2.5 w-2.5 rounded-full ${
-                  soloAproximadas ? 'bg-amber-500' : 'bg-slate-300'
+                className={`h-2 w-2 rounded-full ${
+                  soloAproximadas ? 'bg-slate-900' : 'bg-asr-amarillo'
                 }`}
               />
-              Solo aproximadas
+              Aproximadas
             </button>
-
-            <span className="text-xs font-medium text-slate-500">
-              {fincasFiltradas.length} de {FINCAS.length}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="space-y-3 lg:col-span-8">
-          <div className="relative overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-            <div className="absolute top-3 right-3 z-[400] flex flex-wrap items-center gap-2">
-              <div
-                className="inline-flex rounded-lg border border-slate-200 bg-white/95 p-0.5 shadow-md backdrop-blur-xs"
-                role="group"
-                aria-label="Selector de capa del mapa"
-              >
-                {Object.values(CAPAS_MAPA).map((capa) => {
-                  const activa = capaMapa === capa.id
-                  return (
-                    <button
-                      key={capa.id}
-                      type="button"
-                      onClick={() => setCapaMapa(capa.id)}
-                      aria-pressed={activa}
-                      className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors sm:text-sm ${
-                        activa
-                          ? 'bg-emerald-900 text-white'
-                          : 'text-slate-700 hover:bg-slate-100'
-                      }`}
-                    >
-                      {capa.label}
-                    </button>
-                  )
-                })}
-              </div>
-
-              <button
-                type="button"
-                onClick={centrarEnTaller}
-                className="rounded-lg border border-slate-200 bg-white/95 px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-md backdrop-blur-xs transition-colors hover:bg-slate-100 sm:text-sm"
-              >
-                Centrar Taller
-              </button>
-            </div>
-
-            <div
-              ref={mapContainerRef}
-              className="h-[360px] w-full sm:h-[440px] lg:h-[580px]"
-            />
-
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
-              <div className="flex flex-wrap items-center gap-4">
-                <span className="inline-flex items-center gap-1.5 font-medium">
-                  <span className="h-3 w-3 rounded-full border border-white bg-blue-900 shadow-xs" />
-                  Taller Agrícola (Base)
-                </span>
-                <span className="inline-flex items-center gap-1.5 font-medium">
-                  <span className="h-3 w-3 rounded-full border border-white bg-emerald-600 shadow-xs" />
-                  Finca exacta
-                </span>
-                <span className="inline-flex items-center gap-1.5 font-medium">
-                  <span className="h-3 w-3 rounded-full border border-white bg-amber-500 shadow-xs" />
-                  Finca aproximada
-                </span>
-              </div>
-              <span className="text-slate-500">
-                Toca un marcador para consultar su ficha
-              </span>
-            </div>
           </div>
         </div>
 
-        <aside className="flex flex-col gap-3 lg:col-span-4">
-          {fincaSeleccionada ? (
-            <div className="rounded-xl border border-emerald-800/20 bg-white p-4 shadow-sm ring-1 ring-emerald-900/10">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <span className="text-xs font-semibold tracking-wide text-emerald-800 uppercase">
-                    Ficha de ubicación
-                  </span>
-                  <h2 className="mt-0.5 text-lg font-bold text-slate-900">
-                    {fincaSeleccionada.nombre}
-                  </h2>
-                </div>
-                <span
-                  className={`inline-flex shrink-0 items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
-                    fincaSeleccionada.verificada
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                      : 'border-amber-200 bg-amber-50 text-amber-800'
-                  }`}
-                >
-                  {fincaSeleccionada.verificada ? 'Exacta' : 'Aproximada'}
-                </span>
-              </div>
-
-              <dl className="mt-3 grid grid-cols-2 gap-2.5 rounded-lg bg-slate-50 p-3 text-sm">
-                <div>
-                  <dt className="text-xs font-medium text-slate-500">Corredor</dt>
-                  <dd className="font-semibold text-slate-800">
-                    {fincaSeleccionada.corredor}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs font-medium text-slate-500">
-                    Distancia desde Taller
-                  </dt>
-                  <dd className="font-semibold text-slate-800">
-                    {fincaSeleccionada.distanciaTallerKm} km
-                  </dd>
-                </div>
-                <div className="col-span-2">
-                  <dt className="text-xs font-medium text-slate-500">
-                    Coordenadas
-                  </dt>
-                  <dd className="font-mono text-xs text-slate-700">
-                    {fincaSeleccionada.lat}, {fincaSeleccionada.lng}
-                  </dd>
-                </div>
-              </dl>
-
-              <div className="mt-3 flex items-center gap-2">
-                <a
-                  href={fincaSeleccionada.mapsUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-emerald-900 px-3.5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-emerald-800"
-                >
-                  Cómo llegar en Google Maps
-                  <svg
-                    className="h-4 w-4 shrink-0"
-                    viewBox="0 0 20 20"
-                    fill="currentColor"
-                    aria-hidden="true"
-                  >
-                    <path
-                      fillRule="evenodd"
-                      d="M4.25 5.5a.75.75 0 00-.75.75v8.5c0 .414.336.75.75.75h8.5a.75.75 0 00.75-.75v-4a.75.75 0 011.5 0v4A2.25 2.25 0 0112.75 17h-8.5A2.25 2.25 0 012 14.75v-8.5A2.25 2.25 0 014.25 4h5a.75.75 0 010 1.5h-5z"
-                      clipRule="evenodd"
-                    />
-                    <path
-                      fillRule="evenodd"
-                      d="M6.194 12.753a.75.75 0 001.06.053L16.5 4.44v2.81a.75.75 0 001.5 0v-4.5a.75.75 0 00-.75-.75h-4.5a.75.75 0 000 1.5h2.553l-9.056 8.194a.75.75 0 00-.053 1.06z"
-                      clipRule="evenodd"
-                    />
-                  </svg>
-                </a>
-                <button
-                  type="button"
-                  onClick={() => setFincaSeleccionadaId(null)}
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50"
-                >
-                  Cerrar
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="rounded-xl border border-dashed border-slate-300 bg-white p-4 text-sm text-slate-600">
-              Selecciona una finca en el mapa o en el listado para ver su ficha
-              operativa y abrir la ruta en Google Maps.
-            </div>
+        <div className="flex items-center justify-between border-b border-[#E2E8F0]/70 px-4 py-2">
+          <h3 className="text-xs font-bold tracking-wider text-asr-marino uppercase">
+            Ubicaciones ({fincasFiltradas.length} de {FINCAS.length})
+          </h3>
+          {hayFiltrosActivos && (
+            <button
+              type="button"
+              onClick={limpiarFiltros}
+              className="text-xs font-semibold text-asr-verde hover:underline"
+            >
+              Limpiar
+            </button>
           )}
+        </div>
 
-          <div className="flex flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-2.5">
-              <h3 className="text-sm font-semibold text-slate-800">
-                Ubicaciones ({fincasFiltradas.length})
-              </h3>
-              {hayFiltrosActivos && (
-                <button
-                  type="button"
-                  onClick={limpiarFiltros}
-                  className="text-xs font-semibold text-emerald-800 hover:underline"
-                >
-                  Limpiar filtros
-                </button>
-              )}
-            </div>
-
-            {fincasFiltradas.length === 0 ? (
-              <div className="p-6 text-center text-sm text-slate-500">
-                No se encontraron fincas con los filtros actuales.
-              </div>
-            ) : (
-              <ul className="max-h-[380px] divide-y divide-slate-100 overflow-y-auto lg:max-h-[430px]">
-                {fincasFiltradas.map((finca) => {
-                  const activa = fincaSeleccionada?.id === finca.id
-                  const estilo = obtenerEstiloMarcador(finca)
-                  return (
-                    <li
-                      key={finca.id}
-                      ref={(el) => {
-                        cardRefs.current[finca.id] = el
-                      }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => seleccionarFincaDesdeLista(finca)}
-                        className={`flex w-full items-start justify-between gap-3 px-4 py-3 text-left transition-colors ${
-                          activa
-                            ? 'bg-emerald-50/90 ring-1 ring-emerald-700/20 ring-inset'
-                            : 'hover:bg-slate-50'
-                        }`}
-                      >
-                        <div className="flex min-w-0 items-start gap-2.5">
-                          <span
-                            className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${estilo.dotClass}`}
-                          />
-                          <div className="min-w-0">
-                            <p className="truncate text-sm font-semibold text-slate-900">
-                              {finca.nombre}
-                            </p>
-                            <p className="text-xs text-slate-500">
-                              {finca.corredor} · {finca.distanciaTallerKm} km
-                              desde Taller
-                            </p>
-                          </div>
-                        </div>
-
-                        <span
-                          className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
-                            finca.verificada
-                              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                              : 'border-amber-200 bg-amber-50 text-amber-800'
-                          }`}
-                        >
-                          {finca.verificada ? 'Exacta' : 'Aproximada'}
-                        </span>
-                      </button>
-                    </li>
-                  )
-                })}
-              </ul>
-            )}
+        {fincasFiltradas.length === 0 ? (
+          <div className="p-6 text-center text-sm text-asr-gris-claro">
+            No se encontraron fincas con los filtros actuales.
           </div>
-        </aside>
-      </div>
+        ) : (
+          <ul className="max-h-72 min-h-0 flex-1 divide-y divide-slate-200/60 overflow-y-auto lg:max-h-none">
+            {fincasFiltradas.map((finca) => {
+              const activa = fincaSeleccionada?.id === finca.id
+              const estilo = obtenerEstiloMarcador(finca)
+              return (
+                <li
+                  key={finca.id}
+                  ref={(el) => {
+                    tarjetasRef.current[finca.id] = el
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => manejarSeleccionFinca(finca)}
+                    className={`flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors ${
+                      activa
+                        ? 'bg-asr-verde/10'
+                        : medicion.destinoId === finca.id
+                          ? 'bg-asr-amarillo/25'
+                          : 'hover:bg-white/70'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span
+                        className={`h-2.5 w-2.5 shrink-0 rounded-full ring-2 ring-white ${estilo.dotClass}`}
+                      />
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-slate-800">
+                          {finca.nombre}
+                        </p>
+                        <p className="truncate text-xs text-asr-gris-claro">
+                          {finca.corredor} · {finca.distanciaTallerKm} km
+                        </p>
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${claseEstatus(finca)}`}
+                    >
+                      {etiquetaEstatus(finca)}
+                    </span>
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+
+        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 border-t border-[#E2E8F0] bg-slate-50/70 px-4 py-2.5 text-[11px] font-medium text-asr-gris">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm bg-asr-marino" />
+            Taller
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-full bg-asr-verde" />
+            Exacta
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-full bg-asr-amarillo" />
+            Aproximada
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-0.5 w-3 bg-asr-naranja" />
+            Traslado
+          </span>
+        </div>
+      </aside>
     </section>
   )
 }

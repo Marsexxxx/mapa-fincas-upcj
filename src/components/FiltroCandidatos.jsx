@@ -1,24 +1,166 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import L from 'leaflet'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Check,
+  Copy,
+  Loader2,
+  LocateFixed,
+  MapPin,
+  MessageCircle,
+  Search,
+  X,
+} from 'lucide-react'
 import { FINCAS } from '../data/fincas'
-import { calcularDistanciaKm, evaluarViabilidad } from '../utils/geo'
-import { CAPAS_MAPA, crearTileLayer, obtenerEstiloMarcador } from '../utils/mapa'
+import {
+  calcularDistanciaKm,
+  estimarTiempoMinutos,
+  evaluarViabilidad,
+  formatearTiempo,
+  generarLineaGeodesica,
+} from '../utils/geo'
+import {
+  asegurarFuente,
+  COLORES_ASR,
+  crearElementoMarcador,
+  crearMapa,
+  crearMarcador,
+  obtenerEstiloMarcador,
+} from '../utils/mapa'
 
-const MEDIOS_TRANSPORTE = [
-  'Vehículo propio',
-  'Transporte público',
-  'Requiere transporte de personal',
-]
+const URL_PHOTON = 'https://photon.komoot.io/api/'
+const URL_WHATSAPP_OFICIAL = 'https://wa.me/message/HEUZV7FSZ27QC1'
+const BBOX_MEXICO = '-118.5,14.5,-86.5,32.8'
+const RUTAS_VACIAS = { type: 'FeatureCollection', features: [] }
+
+const CLASE_CAMPO =
+  'w-full rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-sm text-slate-800 placeholder:text-asr-gris-claro focus:border-asr-verde focus:ring-2 focus:ring-asr-verde/20 focus:outline-none'
+
+const ORIGENES = { gps: 'GPS', mapa: 'Mapa', busqueda: 'Búsqueda' }
+
+function registrarRutas(map, rutas) {
+  if (!map || !map.getStyle()) {
+    return
+  }
+
+  try {
+    asegurarFuente(map, 'rutas-candidato', rutas)
+
+    if (!map.getLayer('rutas-candidato-borde')) {
+      map.addLayer({
+        id: 'rutas-candidato-borde',
+        type: 'line',
+        source: 'rutas-candidato',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': '#ffffff', 'line-width': 5, 'line-opacity': 0.6 },
+      })
+    }
+
+    if (!map.getLayer('rutas-candidato')) {
+      map.addLayer({
+        id: 'rutas-candidato',
+        type: 'line',
+        source: 'rutas-candidato',
+        layout: { 'line-join': 'round' },
+        paint: {
+          'line-color': ['get', 'color'],
+          'line-width': 2.6,
+          'line-dasharray': [2, 1.6],
+        },
+      })
+    }
+  } catch {
+    return
+  }
+}
+
+const deduplicarPartes = (partes) => {
+  const vistos = new Set()
+  return partes.filter((parte) => {
+    const limpia = typeof parte === 'string' ? parte.trim() : ''
+    if (!limpia) {
+      return false
+    }
+    const clave = limpia
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+    if (vistos.has(clave)) {
+      return false
+    }
+    vistos.add(clave)
+    return true
+  })
+}
+
+const construirEtiquetaLugar = (propiedades) =>
+  deduplicarPartes([
+    propiedades.name || propiedades.street,
+    propiedades.city || propiedades.county,
+    propiedades.state,
+  ]).join(', ')
+
+const formatearBigDataCloud = (datos) => {
+  const municipioAdmin = datos?.localityInfo?.administrative?.find(
+    (item) => item.adminLevel === 6 || item.adminLevel === 8
+  )?.name
+  return deduplicarPartes([
+    datos?.locality,
+    datos?.city || municipioAdmin,
+    datos?.principalSubdivision,
+  ]).join(', ')
+}
+
+async function obtenerLocalidadInversa(lat, lng, signal) {
+  try {
+    const respuesta = await fetch(
+      `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lng}&localityLanguage=es`,
+      { signal }
+    )
+    if (respuesta.ok) {
+      const datos = await respuesta.json()
+      const etiqueta = formatearBigDataCloud(datos)
+      if (etiqueta) {
+        return etiqueta
+      }
+    }
+  } catch (error) {
+    if (error.name === 'AbortError') {
+      throw error
+    }
+  }
+
+  const respaldo = await fetch(
+    `https://photon.komoot.io/reverse?lon=${lng}&lat=${lat}`,
+    { signal }
+  )
+  if (!respaldo.ok) {
+    return ''
+  }
+  const datosRespaldo = await respaldo.json()
+  const propiedades = datosRespaldo?.features?.[0]?.properties
+  return propiedades ? construirEtiquetaLugar(propiedades) : ''
+}
+
+async function copiarTextoPortapapeles(texto) {
+  try {
+    await navigator.clipboard.writeText(texto)
+  } catch {
+    const textarea = document.createElement('textarea')
+    textarea.value = texto
+    textarea.style.position = 'fixed'
+    textarea.style.opacity = '0'
+    document.body.appendChild(textarea)
+    textarea.select()
+    document.execCommand('copy')
+    document.body.removeChild(textarea)
+  }
+}
 
 export default function FiltroCandidatos() {
   const tallerBase = useMemo(
     () => FINCAS.find((f) => f.corredor === 'Base') || FINCAS[0],
     []
   )
-  const soloFincas = useMemo(
-    () => FINCAS.filter((f) => f.corredor !== 'Base'),
-    []
-  )
+  const soloFincas = useMemo(() => FINCAS.filter((f) => f.corredor !== 'Base'), [])
 
   const [nombreCompleto, setNombreCompleto] = useState('')
   const [localidad, setLocalidad] = useState('')
@@ -27,15 +169,24 @@ export default function FiltroCandidatos() {
   const [ubicacion, setUbicacion] = useState(null)
   const [cargandoGps, setCargandoGps] = useState(false)
   const [errorGps, setErrorGps] = useState('')
-  const [capaMapa, setCapaMapa] = useState('mapa')
+  const [detectandoLocalidad, setDetectandoLocalidad] = useState(false)
   const [copiado, setCopiado] = useState(false)
+  const [errorValidacion, setErrorValidacion] = useState('')
+  const [toastMensaje, setToastMensaje] = useState('')
+  const [mapaListo, setMapaListo] = useState(false)
+  const [consulta, setConsulta] = useState('')
+  const [resultados, setResultados] = useState([])
+  const [buscando, setBuscando] = useState(false)
+  const [errorBusqueda, setErrorBusqueda] = useState('')
+  const [listaAbierta, setListaAbierta] = useState(false)
 
-  const mapContainerRef = useRef(null)
+  const contenedorRef = useRef(null)
   const mapRef = useRef(null)
-  const tileLayerRef = useRef(null)
-  const refMarkersLayerRef = useRef(null)
-  const candidateLayerRef = useRef(null)
-  const copyTimerRef = useRef(null)
+  const rutasRef = useRef(RUTAS_VACIAS)
+  const marcadorCandidatoRef = useRef(null)
+  const reverseAbortRef = useRef(null)
+  const copyTimerRef = useRef(0)
+  const toastTimerRef = useRef(0)
 
   const calculo = useMemo(() => {
     if (!ubicacion) {
@@ -63,78 +214,118 @@ export default function FiltroCandidatos() {
 
     const top5 = fincasOrdenadas.slice(0, 5)
     const top3 = fincasOrdenadas.slice(0, 3)
-    const tieneTransportePropio = medioTransporte === 'Vehículo propio'
-    const viabilidad = evaluarViabilidad(
-      top5[0].distanciaCandidatoKm,
-      tieneTransportePropio
-    )
+    const viabilidad = evaluarViabilidad(top5[0].distanciaCandidatoKm, medioTransporte)
 
-    return {
-      distanciaTaller,
-      top5,
-      top3,
-      viabilidad,
-    }
+    return { distanciaTaller, top5, top3, viabilidad }
   }, [ubicacion, tallerBase, soloFincas, medioTransporte])
 
-  useEffect(() => {
-    if (!mapContainerRef.current || mapRef.current) {
+  const resolverLocalidadDesdeCoordenadas = useCallback(async (lat, lng) => {
+    if (reverseAbortRef.current) {
+      reverseAbortRef.current.abort()
+    }
+    const controlador = new AbortController()
+    reverseAbortRef.current = controlador
+    setDetectandoLocalidad(true)
+    try {
+      const detectada = await obtenerLocalidadInversa(lat, lng, controlador.signal)
+      if (!controlador.signal.aborted && detectada) {
+        setLocalidad(detectada)
+      }
+    } catch {
       return
+    } finally {
+      if (!controlador.signal.aborted) {
+        setDetectandoLocalidad(false)
+      }
+    }
+  }, [])
+
+  const ubicarCandidato = useCallback(
+    (lat, lng, origen) => {
+      setUbicacion({ lat, lng, origen })
+      setErrorGps('')
+      setErrorValidacion('')
+      setCopiado(false)
+      const map = mapRef.current
+      if (map) {
+        map.flyTo({
+          center: [lng, lat],
+          zoom: origen === 'mapa' ? Math.max(map.getZoom(), 9.5) : 11.5,
+          speed: 1.2,
+          curve: 1.6,
+          essential: true,
+        })
+      }
+      if (origen === 'gps' || origen === 'mapa') {
+        resolverLocalidadDesdeCoordenadas(lat, lng)
+      }
+    },
+    [resolverLocalidadDesdeCoordenadas]
+  )
+
+  useEffect(() => {
+    if (!contenedorRef.current) {
+      return undefined
     }
 
-    const map = L.map(mapContainerRef.current, {
-      center: [tallerBase.lat, tallerBase.lng],
-      zoom: 9,
-      zoomControl: true,
+    const contenedor = contenedorRef.current
+    const map = crearMapa(contenedor, {
+      centro: [tallerBase.lng, tallerBase.lat],
+      zoom: 8.6,
     })
-
-    const refMarkersLayer = L.layerGroup().addTo(map)
-    const candidateLayer = L.layerGroup().addTo(map)
-
-    FINCAS.forEach((finca) => {
-      const { fillColor } = obtenerEstiloMarcador(finca)
-      L.circleMarker([finca.lat, finca.lng], {
-        radius: finca.corredor === 'Base' ? 7 : 5,
-        color: '#ffffff',
-        weight: 1.5,
-        opacity: 0.95,
-        fillColor,
-        fillOpacity: 0.85,
-      })
-        .bindTooltip(finca.nombre, { direction: 'top', offset: [0, -6] })
-        .addTo(refMarkersLayer)
-    })
-
-    map.on('click', (event) => {
-      setUbicacion({
-        lat: Number(event.latlng.lat.toFixed(6)),
-        lng: Number(event.latlng.lng.toFixed(6)),
-        origen: 'mapa',
-      })
-      setErrorGps('')
-      setCopiado(false)
-    })
-
     mapRef.current = map
-    refMarkersLayerRef.current = refMarkersLayer
-    candidateLayerRef.current = candidateLayer
 
-    const timerId = window.setTimeout(() => {
-      map.invalidateSize()
-    }, 100)
+    const observador = new ResizeObserver(() => {
+      if (mapRef.current) {
+        mapRef.current.resize()
+      }
+    })
+    observador.observe(contenedor)
+
+    map.on('style.load', () => registrarRutas(map, rutasRef.current))
+    map.on('load', () => {
+      if (map.isStyleLoaded()) {
+        registrarRutas(map, rutasRef.current)
+      }
+      map.resize()
+      setMapaListo(true)
+    })
+    map.on('click', (evento) => {
+      ubicarCandidato(
+        Number(evento.lngLat.lat.toFixed(6)),
+        Number(evento.lngLat.lng.toFixed(6)),
+        'mapa'
+      )
+    })
+
+    const marcadoresReferencia = FINCAS.map((finca) => {
+      const { fillColor } = obtenerEstiloMarcador(finca)
+      const elemento = crearElementoMarcador({
+        color: fillColor,
+        titulo: finca.nombre,
+        base: finca.corredor === 'Base',
+        clase: 'upcj-mini',
+      })
+      return crearMarcador(elemento, [finca.lng, finca.lat]).addTo(map)
+    })
 
     return () => {
-      window.clearTimeout(timerId)
-      if (copyTimerRef.current) {
-        window.clearTimeout(copyTimerRef.current)
+      observador.disconnect()
+      if (reverseAbortRef.current) {
+        reverseAbortRef.current.abort()
+      }
+      window.clearTimeout(copyTimerRef.current)
+      window.clearTimeout(toastTimerRef.current)
+      marcadoresReferencia.forEach((marcador) => marcador.remove())
+      if (marcadorCandidatoRef.current) {
+        marcadorCandidatoRef.current.remove()
+        marcadorCandidatoRef.current = null
       }
       map.remove()
       mapRef.current = null
-      tileLayerRef.current = null
-      refMarkersLayerRef.current = null
-      candidateLayerRef.current = null
+      setMapaListo(false)
     }
-  }, [tallerBase.lat, tallerBase.lng])
+  }, [tallerBase.lat, tallerBase.lng, ubicarCandidato])
 
   useEffect(() => {
     const map = mapRef.current
@@ -142,63 +333,151 @@ export default function FiltroCandidatos() {
       return
     }
 
-    if (tileLayerRef.current) {
-      map.removeLayer(tileLayerRef.current)
+    if (marcadorCandidatoRef.current) {
+      marcadorCandidatoRef.current.remove()
+      marcadorCandidatoRef.current = null
     }
-
-    const nextTileLayer = crearTileLayer(capaMapa)
-    nextTileLayer.addTo(map)
-    tileLayerRef.current = nextTileLayer
-  }, [capaMapa])
-
-  useEffect(() => {
-    const candidateLayer = candidateLayerRef.current
-    if (!candidateLayer) {
-      return
-    }
-
-    candidateLayer.clearLayers()
 
     if (!ubicacion || !calculo) {
+      rutasRef.current = RUTAS_VACIAS
+    } else {
+      const origen = [ubicacion.lng, ubicacion.lat]
+      const lineaTaller = generarLineaGeodesica(
+        origen[0],
+        origen[1],
+        tallerBase.lng,
+        tallerBase.lat
+      )
+      lineaTaller.properties = { color: COLORES_ASR.marino }
+
+      const lineasFincas = calculo.top3.map((finca) => {
+        const linea = generarLineaGeodesica(origen[0], origen[1], finca.lng, finca.lat)
+        linea.properties = { color: COLORES_ASR.verde }
+        return linea
+      })
+
+      rutasRef.current = {
+        type: 'FeatureCollection',
+        features: [lineaTaller, ...lineasFincas],
+      }
+
+      const elemento = crearElementoMarcador({
+        color: COLORES_ASR.gris,
+        titulo: 'Residencia marcada',
+        etiqueta: 'Residencia marcada',
+        clase: 'upcj-candidato',
+        pulso: true,
+        activo: true,
+      })
+      marcadorCandidatoRef.current = crearMarcador(elemento, origen).addTo(map)
+    }
+
+    if (!map.isStyleLoaded()) {
       return
     }
+    try {
+      const fuente = map.getSource('rutas-candidato')
+      if (fuente) {
+        fuente.setData(rutasRef.current)
+      }
+    } catch {
+      return
+    }
+  }, [ubicacion, calculo, tallerBase.lat, tallerBase.lng, mapaListo])
 
-    const origen = [ubicacion.lat, ubicacion.lng]
-
-    L.polyline([origen, [tallerBase.lat, tallerBase.lng]], {
-      color: '#1e3a8a',
-      weight: 1.5,
-      dashArray: '5 5',
-      opacity: 0.7,
-      interactive: false,
-    }).addTo(candidateLayer)
-
-    if (calculo.top5[0]) {
-      L.polyline([origen, [calculo.top5[0].lat, calculo.top5[0].lng]], {
-        color: '#059669',
-        weight: 2,
-        dashArray: '4 4',
-        opacity: 0.85,
-        interactive: false,
-      }).addTo(candidateLayer)
+  useEffect(() => {
+    const termino = consulta.trim()
+    if (termino.length < 3) {
+      return undefined
     }
 
-    const candidateIcon = L.divIcon({
-      className: 'upcj-div-icon',
-      iconSize: [28, 28],
-      iconAnchor: [14, 14],
-      html: '<div style="width:28px;height:28px;display:flex;align-items:center;justify-content:center;"><span style="width:24px;height:24px;border-radius:9999px;background:rgba(15,23,42,0.18);display:flex;align-items:center;justify-content:center;"><span style="width:14px;height:14px;border-radius:9999px;background:#0f172a;border:2.5px solid #ffffff;box-shadow:0 1px 4px rgba(0,0,0,0.4);"></span></span></div>',
-    })
+    const controlador = new AbortController()
+    const temporizador = window.setTimeout(async () => {
+      setBuscando(true)
+      setErrorBusqueda('')
+      try {
+        const parametros = new URLSearchParams({
+          q: termino,
+          limit: '8',
+          lat: String(tallerBase.lat),
+          lon: String(tallerBase.lng),
+          bbox: BBOX_MEXICO,
+        })
+        const respuesta = await fetch(`${URL_PHOTON}?${parametros.toString()}`, {
+          signal: controlador.signal,
+        })
+        if (!respuesta.ok) {
+          throw new Error('busqueda')
+        }
+        const datos = await respuesta.json()
+        const lugares = (datos.features || [])
+          .filter((f) => f.properties?.countrycode === 'MX')
+          .map((f) => ({
+            id: `${f.properties.osm_type}${f.properties.osm_id}`,
+            nombre: f.properties.name || f.properties.street || termino,
+            etiqueta: construirEtiquetaLugar(f.properties),
+            lng: f.geometry.coordinates[0],
+            lat: f.geometry.coordinates[1],
+          }))
+        setResultados(lugares)
+        setListaAbierta(true)
+        if (lugares.length === 0) {
+          setErrorBusqueda('Sin resultados en México. Prueba con otro nombre o marca el mapa.')
+        }
+      } catch (error) {
+        if (error.name !== 'AbortError') {
+          setErrorBusqueda('No se pudo consultar el buscador. Marca tu pueblo en el mapa.')
+        }
+      } finally {
+        if (!controlador.signal.aborted) {
+          setBuscando(false)
+        }
+      }
+    }, 450)
 
-    L.marker(origen, { icon: candidateIcon })
-      .bindTooltip('Residencia marcada', { direction: 'top', offset: [0, -10] })
-      .addTo(candidateLayer)
-  }, [ubicacion, calculo, tallerBase.lat, tallerBase.lng])
+    return () => {
+      window.clearTimeout(temporizador)
+      controlador.abort()
+    }
+  }, [consulta, tallerBase.lat, tallerBase.lng])
+
+  const cambiarConsulta = (valor) => {
+    setConsulta(valor)
+    setErrorBusqueda('')
+    if (valor.trim().length < 3) {
+      setResultados([])
+      setListaAbierta(false)
+      setBuscando(false)
+    }
+  }
+
+  const elegirLugar = (lugar) => {
+    ubicarCandidato(Number(lugar.lat.toFixed(6)), Number(lugar.lng.toFixed(6)), 'busqueda')
+    setLocalidad(lugar.etiqueta || lugar.nombre)
+    setConsulta(lugar.etiqueta || lugar.nombre)
+    setResultados([])
+    setListaAbierta(false)
+  }
+
+  const enviarBusqueda = (evento) => {
+    evento.preventDefault()
+    if (resultados[0]) {
+      elegirLugar(resultados[0])
+    }
+  }
+
+  const limpiarBusqueda = () => {
+    setConsulta('')
+    setResultados([])
+    setListaAbierta(false)
+    setErrorBusqueda('')
+    setBuscando(false)
+  }
 
   const usarUbicacionActual = () => {
     if (!navigator.geolocation) {
       setErrorGps(
-        'Tu navegador no permite geolocalización. Haz clic en el mapa para marcar tu localidad.'
+        'Tu navegador no permite geolocalización. Busca tu localidad o haz clic en el mapa.'
       )
       return
     }
@@ -208,26 +487,20 @@ export default function FiltroCandidatos() {
 
     navigator.geolocation.getCurrentPosition(
       (posicion) => {
-        const lat = Number(posicion.coords.latitude.toFixed(6))
-        const lng = Number(posicion.coords.longitude.toFixed(6))
-        setUbicacion({ lat, lng, origen: 'gps' })
         setCargandoGps(false)
-        setCopiado(false)
-        if (mapRef.current) {
-          mapRef.current.setView([lat, lng], 12, { animate: true })
-        }
+        ubicarCandidato(
+          Number(posicion.coords.latitude.toFixed(6)),
+          Number(posicion.coords.longitude.toFixed(6)),
+          'gps'
+        )
       },
       (error) => {
         setCargandoGps(false)
-        if (error.code === error.PERMISSION_DENIED) {
-          setErrorGps(
-            'Permiso de ubicación denegado. Marca directamente tu pueblo en el mapa.'
-          )
-        } else {
-          setErrorGps(
-            'No se pudo obtener tu ubicación actual. Marca directamente tu pueblo en el mapa.'
-          )
-        }
+        setErrorGps(
+          error.code === error.PERMISSION_DENIED
+            ? 'Permiso de ubicación denegado. Busca tu localidad o marca tu pueblo en el mapa.'
+            : 'No se pudo obtener tu ubicación actual. Busca tu localidad o marca tu pueblo en el mapa.'
+        )
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
     )
@@ -247,88 +520,123 @@ export default function FiltroCandidatos() {
 
     return [
       '*Pre-filtro Candidato - UPCJ*',
-      `Nombre: ${nombreCompleto.trim() || 'No especificado'}`,
-      `Localidad: ${localidad.trim() || 'No especificada'}`,
-      `Distancia al Taller ASR: ${calculo.distanciaTaller} km`,
-      `Transporte: ${medioTransporte || 'No especificado'}`,
-      `Disponibilidad rotar fincas: ${disponibleRotar ? 'Sí' : 'No'}`,
-      `Semáforo: ${calculo.viabilidad.nivel}`,
-      '3 fincas más cercanas:',
+      `Nombre completo: ${nombreCompleto.trim() || 'No especificado'}`,
+      `Localidad / Municipio: ${localidad.trim() || 'No especificada'}`,
+      `Medio de transporte: ${medioTransporte.trim() || 'No especificado'}`,
+      `Disponibilidad para rotar fincas: ${disponibleRotar ? 'Sí' : 'No'}`,
+      `Distancia al Taller Agrícola: ${calculo.distanciaTaller} km`,
+      `Semáforo de viabilidad: ${calculo.viabilidad.nivel}`,
+      'Top 3 fincas más cercanas:',
       fincasTexto,
     ].join('\n')
   }, [calculo, nombreCompleto, localidad, medioTransporte, disponibleRotar])
 
+  const validarFormulario = () => {
+    const faltantes = []
+    if (!nombreCompleto.trim()) {
+      faltantes.push('Nombre completo')
+    }
+    if (!medioTransporte.trim()) {
+      faltantes.push('Medio de transporte')
+    }
+    if (!ubicacion || !calculo) {
+      faltantes.push('Ubicación seleccionada')
+    }
+    if (faltantes.length > 0) {
+      setErrorValidacion(
+        `Completa los campos obligatorios antes de continuar: ${faltantes.join(', ')}.`
+      )
+      return false
+    }
+    setErrorValidacion('')
+    return true
+  }
+
   const copiarResumenRh = async () => {
-    if (!textoResumenRh) {
+    if (!validarFormulario() || !textoResumenRh) {
       return
     }
 
-    try {
-      await navigator.clipboard.writeText(textoResumenRh)
-      setCopiado(true)
-    } catch {
-      const textarea = document.createElement('textarea')
-      textarea.value = textoResumenRh
-      textarea.style.position = 'fixed'
-      textarea.style.opacity = '0'
-      document.body.appendChild(textarea)
-      textarea.select()
-      document.execCommand('copy')
-      document.body.removeChild(textarea)
-      setCopiado(true)
-    }
+    await copiarTextoPortapapeles(textoResumenRh)
+    setCopiado(true)
 
-    if (copyTimerRef.current) {
-      window.clearTimeout(copyTimerRef.current)
-    }
-
-    copyTimerRef.current = window.setTimeout(() => {
-      setCopiado(false)
-    }, 2500)
+    window.clearTimeout(copyTimerRef.current)
+    copyTimerRef.current = window.setTimeout(() => setCopiado(false), 2500)
   }
+
+  const enviarPorWhatsApp = async () => {
+    if (!validarFormulario() || !textoResumenRh) {
+      return
+    }
+
+    await copiarTextoPortapapeles(textoResumenRh)
+    setCopiado(true)
+    setToastMensaje('Resumen copiado. Solo pégalo y envíalo en el chat de WhatsApp')
+
+    window.clearTimeout(copyTimerRef.current)
+    copyTimerRef.current = window.setTimeout(() => setCopiado(false), 2500)
+
+    window.clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = window.setTimeout(() => setToastMensaje(''), 5500)
+
+    window.open(URL_WHATSAPP_OFICIAL, '_blank', 'noopener,noreferrer')
+  }
+
+  const tiempoAlTaller = calculo
+    ? formatearTiempo(estimarTiempoMinutos(calculo.distanciaTaller))
+    : ''
 
   return (
     <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-      <div className="space-y-4 lg:col-span-6">
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-          <div className="border-b border-slate-100 pb-3">
-            <h2 className="text-base font-bold text-slate-900 sm:text-lg">
+      <div className="space-y-4 lg:col-span-7">
+        <div className="asr-card rounded-2xl p-4 sm:p-5">
+          <div className="border-b border-[#E2E8F0] pb-3">
+            <h2 className="text-base font-bold text-asr-marino sm:text-lg">
               1. Datos del candidato
             </h2>
-            <p className="mt-0.5 text-xs text-slate-500 sm:text-sm">
-              Completa tus datos de traslado para evaluar cercanía con nuestras
-              fincas.
+            <p className="mt-0.5 text-xs text-asr-gris sm:text-sm">
+              Completa los datos de traslado para evaluar cercanía con las fincas.
             </p>
           </div>
 
-          <div className="mt-4 space-y-3.5">
+          <div className="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             <div>
               <label
                 htmlFor="candidato-nombre"
-                className="mb-1 block text-xs font-semibold text-slate-700 sm:text-sm"
+                className="mb-1 block text-xs font-semibold text-asr-gris sm:text-sm"
               >
-                Nombre completo
+                Nombre completo <span className="text-red-600">*</span>
               </label>
               <input
                 id="candidato-nombre"
                 type="text"
+                required
                 value={nombreCompleto}
                 onChange={(e) => {
                   setNombreCompleto(e.target.value)
+                  setErrorValidacion('')
                   setCopiado(false)
                 }}
                 placeholder="Ingresa nombre completo"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/20 focus:outline-none"
+                className={CLASE_CAMPO}
               />
             </div>
 
             <div>
-              <label
-                htmlFor="candidato-localidad"
-                className="mb-1 block text-xs font-semibold text-slate-700 sm:text-sm"
-              >
-                Localidad / Municipio
-              </label>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <label
+                  htmlFor="candidato-localidad"
+                  className="block text-xs font-semibold text-asr-gris sm:text-sm"
+                >
+                  Localidad / Municipio
+                </label>
+                {detectandoLocalidad && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-asr-verde">
+                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    Detectando...
+                  </span>
+                )}
+              </div>
               <input
                 id="candidato-localidad"
                 type="text"
@@ -338,36 +646,33 @@ export default function FiltroCandidatos() {
                   setCopiado(false)
                 }}
                 placeholder="Ingresa localidad o municipio"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/20 focus:outline-none"
+                className={CLASE_CAMPO}
               />
             </div>
 
             <div>
               <label
                 htmlFor="candidato-transporte"
-                className="mb-1 block text-xs font-semibold text-slate-700 sm:text-sm"
+                className="mb-1 block text-xs font-semibold text-asr-gris sm:text-sm"
               >
-                Medio de transporte
+                Medio de transporte <span className="text-red-600">*</span>
               </label>
-              <select
+              <input
                 id="candidato-transporte"
+                type="text"
+                required
                 value={medioTransporte}
                 onChange={(e) => {
                   setMedioTransporte(e.target.value)
+                  setErrorValidacion('')
                   setCopiado(false)
                 }}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/20 focus:outline-none"
-              >
-                <option value="">Selecciona medio de transporte...</option>
-                {MEDIOS_TRANSPORTE.map((medio) => (
-                  <option key={medio} value={medio}>
-                    {medio}
-                  </option>
-                ))}
-              </select>
+                placeholder="Ej. Moto propia, transporte público, auto, requiero transporte"
+                className={CLASE_CAMPO}
+              />
             </div>
 
-            <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-800">
+            <label className="flex cursor-pointer items-center gap-2.5 self-end rounded-xl border border-[#E2E8F0] bg-slate-50/70 px-3 py-2.5 text-sm text-slate-800 transition-colors hover:border-asr-verde/40">
               <input
                 type="checkbox"
                 checked={disponibleRotar}
@@ -375,23 +680,21 @@ export default function FiltroCandidatos() {
                   setDisponibleRotar(e.target.checked)
                   setCopiado(false)
                 }}
-                className="h-4 w-4 rounded border-slate-300 text-emerald-800 focus:ring-emerald-700"
+                className="h-4 w-4 rounded border-asr-gris-claro text-asr-verde accent-asr-verde focus:ring-asr-verde"
               />
-              <span className="font-medium">
-                Disponibilidad para rotar fincas
-              </span>
+              <span className="font-medium">Disponibilidad para rotar fincas</span>
             </label>
           </div>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+        <div className="asr-card rounded-2xl p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-base font-bold text-slate-900 sm:text-lg">
+              <h2 className="text-base font-bold text-asr-marino sm:text-lg">
                 2. Ubicación de residencia
               </h2>
-              <p className="mt-0.5 text-xs text-slate-500">
-                Usa tu GPS o haz clic directamente sobre tu pueblo en el mapa.
+              <p className="mt-0.5 text-xs text-asr-gris">
+                Busca tu localidad, usa tu GPS o haz clic directamente en el mapa.
               </p>
             </div>
 
@@ -399,67 +702,94 @@ export default function FiltroCandidatos() {
               type="button"
               onClick={usarUbicacionActual}
               disabled={cargandoGps}
-              className="inline-flex items-center gap-2 rounded-lg bg-emerald-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 disabled:opacity-60 sm:text-sm"
+              className="inline-flex items-center gap-2 rounded-xl bg-asr-verde px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#00733d] disabled:opacity-60 sm:text-sm"
             >
-              <svg
-                className="h-4 w-4 shrink-0"
-                viewBox="0 0 20 20"
-                fill="currentColor"
-                aria-hidden="true"
-              >
-                <path
-                  fillRule="evenodd"
-                  d="M9.69 18.933l.003.001C9.89 19.02 10 19 10 19s.11.02.308-.066l.002-.001.006-.003.018-.008a5.741 5.741 0 00.281-.14c.186-.096.446-.24.757-.433.62-.384 1.445-.966 2.274-1.765C15.302 14.988 17 12.493 17 9A7 7 0 103 9c0 3.492 1.698 5.988 3.355 7.584a13.731 13.731 0 002.273 1.765 11.842 11.842 0 00.976.544l.062.029.018.008.006.003zM10 11.25a2.25 2.25 0 100-4.5 2.25 2.25 0 000 4.5z"
-                  clipRule="evenodd"
-                />
-              </svg>
+              {cargandoGps ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <LocateFixed className="h-4 w-4" aria-hidden="true" />
+              )}
               {cargandoGps ? 'Localizando...' : 'Usar mi ubicación actual'}
             </button>
           </div>
 
-          {errorGps && (
-            <p className="mt-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
-              {errorGps}
+          <form onSubmit={enviarBusqueda} className="relative mt-3">
+            <label htmlFor="buscador-localidad" className="sr-only">
+              Buscar localidad o municipio
+            </label>
+            <Search
+              className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-asr-gris-claro"
+              aria-hidden="true"
+            />
+            <input
+              id="buscador-localidad"
+              type="search"
+              autoComplete="off"
+              value={consulta}
+              onChange={(e) => cambiarConsulta(e.target.value)}
+              onFocus={() => resultados.length > 0 && setListaAbierta(true)}
+              placeholder="Buscar localidad o municipio (Veracruz, México)..."
+              className={`${CLASE_CAMPO} pr-16 pl-9`}
+            />
+            <div className="absolute top-1/2 right-2.5 flex -translate-y-1/2 items-center gap-1.5">
+              {buscando && (
+                <Loader2 className="h-4 w-4 animate-spin text-asr-verde" aria-hidden="true" />
+              )}
+              {consulta && (
+                <button
+                  type="button"
+                  onClick={limpiarBusqueda}
+                  aria-label="Limpiar búsqueda"
+                  className="rounded-md p-0.5 text-asr-gris-claro hover:text-asr-gris"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+
+            {listaAbierta && resultados.length > 0 && (
+              <ul className="glass-strong absolute top-full right-0 left-0 z-20 mt-1.5 max-h-64 overflow-y-auto rounded-xl py-1">
+                {resultados.map((lugar) => (
+                  <li key={lugar.id}>
+                    <button
+                      type="button"
+                      onClick={() => elegirLugar(lugar)}
+                      className="flex w-full items-start gap-2.5 px-3 py-2 text-left hover:bg-asr-verde/10"
+                    >
+                      <MapPin
+                        className="mt-0.5 h-4 w-4 shrink-0 text-asr-verde"
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm font-semibold text-slate-800">
+                          {lugar.nombre}
+                        </span>
+                        <span className="block truncate text-xs text-asr-gris">
+                          {lugar.etiqueta}
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </form>
+
+          {(errorGps || errorBusqueda) && (
+            <p className="mt-2.5 rounded-xl border border-[#e5c700] bg-asr-amarillo/30 px-3 py-2 text-xs font-semibold text-slate-900">
+              {errorGps || errorBusqueda}
             </p>
           )}
 
-          <div className="relative mt-3 overflow-hidden rounded-xl border border-slate-200">
-            <div
-              className="absolute top-2.5 right-2.5 z-[400] inline-flex rounded-lg border border-slate-200 bg-white/95 p-0.5 shadow-sm backdrop-blur-xs"
-              role="group"
-              aria-label="Capa del mapa compacto"
-            >
-              {Object.values(CAPAS_MAPA).map((capa) => {
-                const activa = capaMapa === capa.id
-                return (
-                  <button
-                    key={capa.id}
-                    type="button"
-                    onClick={() => setCapaMapa(capa.id)}
-                    aria-pressed={activa}
-                    className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
-                      activa
-                        ? 'bg-emerald-900 text-white'
-                        : 'text-slate-700 hover:bg-slate-100'
-                    }`}
-                  >
-                    {capa.label}
-                  </button>
-                )
-              })}
-            </div>
-
-            <div
-              ref={mapContainerRef}
-              className="h-72 w-full cursor-crosshair sm:h-80"
-            />
+          <div className="relative mt-3 overflow-hidden rounded-2xl border border-[#E2E8F0] shadow-[0_10px_28px_-14px_rgba(0,58,112,0.28)]">
+            <div ref={contenedorRef} className="h-80 w-full cursor-crosshair sm:h-96 lg:h-[26rem]" />
           </div>
 
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-asr-gris">
             {ubicacion ? (
               <>
                 <span>
-                  Punto marcado ({ubicacion.origen === 'gps' ? 'GPS' : 'Mapa'}):{' '}
+                  Punto marcado ({ORIGENES[ubicacion.origen]}):{' '}
                   <strong className="font-mono text-slate-800">
                     {ubicacion.lat}, {ubicacion.lng}
                   </strong>
@@ -470,42 +800,40 @@ export default function FiltroCandidatos() {
                     setUbicacion(null)
                     setCopiado(false)
                   }}
-                  className="font-semibold text-slate-500 hover:text-slate-800"
+                  className="font-semibold text-asr-gris hover:text-slate-900"
                 >
                   Limpiar punto
                 </button>
               </>
             ) : (
-              <span>
-                Haz clic en el mapa compacto para fijar el punto de salida.
-              </span>
+              <span>Haz clic en el mapa para fijar el punto de salida.</span>
             )}
           </div>
         </div>
       </div>
 
-      <div className="space-y-4 lg:col-span-6">
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-          <h2 className="text-base font-bold text-slate-900 sm:text-lg">
+      <div className="lg:col-span-5">
+        <div className="asr-card rounded-2xl p-4 sm:p-5 lg:sticky lg:top-20">
+          <h2 className="text-base font-bold text-asr-marino sm:text-lg">
             3. Análisis de viabilidad y fincas cercanas
           </h2>
 
           {!calculo ? (
-            <div className="mt-4 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-sm text-slate-600">
-              Marca tu residencia en el mapa o utiliza el botón{' '}
-              <strong className="text-slate-800">Usar mi ubicación actual</strong>{' '}
-              para calcular automáticamente la distancia al Taller Agrícola ASR,
-              las 5 fincas más cercanas y el semáforo de viabilidad.
+            <div className="mt-4 rounded-xl border border-dashed border-[#CBD5E1] bg-slate-50/80 p-6 text-center text-sm text-asr-gris">
+              Busca tu localidad, marca tu residencia en el mapa o utiliza{' '}
+              <strong className="text-asr-marino">Usar mi ubicación actual</strong> para calcular
+              la distancia al Taller Agrícola ASR, las 5 fincas más cercanas y el semáforo de
+              viabilidad.
             </div>
           ) : (
             <div className="mt-4 space-y-4">
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/70 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <span className="text-xs font-semibold tracking-wide text-slate-500 uppercase">
+                    <span className="text-xs font-semibold tracking-wide text-asr-gris uppercase">
                       Semáforo de viabilidad
                     </span>
-                    <div className="mt-1.5 flex items-center gap-2.5">
+                    <div className="mt-1.5">
                       <span
                         className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-sm font-bold ${calculo.viabilidad.badgeClass}`}
                       >
@@ -519,91 +847,95 @@ export default function FiltroCandidatos() {
                   </div>
 
                   <div
-                    className="flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1.5 shadow-xs"
+                    className="flex items-center gap-1.5 rounded-full border border-white bg-white/80 px-2.5 py-1.5 shadow-xs"
                     aria-label={`Semáforo: ${calculo.viabilidad.nivel}`}
                   >
                     <span
                       className={`h-3.5 w-3.5 rounded-full ${
                         calculo.viabilidad.nivel === 'Revisar traslado'
-                          ? 'bg-rose-600 ring-2 ring-rose-200'
+                          ? 'bg-asr-naranja ring-2 ring-asr-naranja/30'
                           : 'bg-slate-200'
                       }`}
                     />
                     <span
                       className={`h-3.5 w-3.5 rounded-full ${
                         calculo.viabilidad.nivel === 'Media'
-                          ? 'bg-amber-500 ring-2 ring-amber-200'
+                          ? 'bg-asr-amarillo ring-2 ring-asr-amarillo/40'
                           : 'bg-slate-200'
                       }`}
                     />
                     <span
                       className={`h-3.5 w-3.5 rounded-full ${
                         calculo.viabilidad.nivel === 'Alta'
-                          ? 'bg-emerald-600 ring-2 ring-emerald-200'
+                          ? 'bg-asr-verde ring-2 ring-asr-verde/30'
                           : 'bg-slate-200'
                       }`}
                     />
                   </div>
                 </div>
 
-                <p className="mt-2 text-xs text-slate-600 sm:text-sm">
+                <p className="mt-2 text-xs text-asr-gris sm:text-sm">
                   {calculo.viabilidad.descripcion}
                 </p>
 
-                {!medioTransporte && (
-                  <p className="mt-1.5 text-xs font-medium text-amber-800">
-                    Selecciona un medio de transporte para ajustar la evaluación.
+                {!medioTransporte.trim() && (
+                  <p className="mt-1.5 text-xs font-medium text-[#a8501f]">
+                    Escribe tu medio de transporte para ajustar la evaluación.
                   </p>
                 )}
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-                  <span className="text-xs font-medium text-slate-500">
+                <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/70 p-3.5">
+                  <span className="text-xs font-medium text-asr-gris">
                     Distancia al Taller Agrícola ASR
                   </span>
-                  <p className="mt-1 text-2xl font-bold text-slate-900">
+                  <p className="mt-1 text-2xl font-bold text-asr-marino">
                     {calculo.distanciaTaller} km
                   </p>
+                  <p className="text-xs font-semibold text-asr-gris">
+                    ≈ {tiempoAlTaller} en vehículo
+                  </p>
                 </div>
-                <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-                  <span className="text-xs font-medium text-slate-500">
-                    Finca más cercana
-                  </span>
-                  <p className="mt-1 truncate text-base font-bold text-emerald-900">
+                <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/70 p-3.5">
+                  <span className="text-xs font-medium text-asr-gris">Finca más cercana</span>
+                  <p className="mt-1 truncate text-base font-bold text-asr-verde">
                     {calculo.top5[0].nombre}
                   </p>
-                  <p className="text-xs font-semibold text-slate-600">
+                  <p className="text-xs font-semibold text-asr-gris">
                     {calculo.top5[0].distanciaCandidatoKm} km en línea recta
                   </p>
                 </div>
               </div>
 
               <div>
-                <h3 className="text-sm font-bold text-slate-800">
+                <h3 className="text-sm font-bold text-asr-marino">
                   5 fincas más cercanas desde tu punto
                 </h3>
-                <ul className="mt-2 divide-y divide-slate-100 rounded-xl border border-slate-200">
+                <ul className="mt-2 divide-y divide-[#E2E8F0] overflow-hidden rounded-xl border border-[#E2E8F0] bg-white">
                   {calculo.top5.map((finca, indice) => (
                     <li
                       key={finca.id}
                       className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm"
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
-                        <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-bold text-slate-700">
+                        <span
+                          className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                            indice < 3
+                              ? 'bg-asr-verde text-white'
+                              : 'bg-slate-100 text-asr-gris'
+                          }`}
+                        >
                           {indice + 1}
                         </span>
                         <div className="min-w-0">
-                          <p className="truncate font-semibold text-slate-900">
-                            {finca.nombre}
-                          </p>
-                          <p className="text-xs text-slate-500">
-                            {finca.corredor} ·{' '}
-                            {finca.verificada ? 'Exacta' : 'Aproximada'}
+                          <p className="truncate font-semibold text-slate-800">{finca.nombre}</p>
+                          <p className="text-xs text-asr-gris">
+                            {finca.corredor} · {finca.verificada ? 'Exacta' : 'Aproximada'}
                           </p>
                         </div>
                       </div>
-                      <span className="shrink-0 rounded-md bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-900">
+                      <span className="shrink-0 rounded-lg bg-asr-verde/10 px-2.5 py-1 text-xs font-bold text-asr-verde">
                         {finca.distanciaCandidatoKm} km
                       </span>
                     </li>
@@ -611,45 +943,79 @@ export default function FiltroCandidatos() {
                 </ul>
               </div>
 
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+              <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/70 p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-slate-600">
+                  <span className="text-xs font-semibold text-asr-marino">
                     Vista previa para WhatsApp / RH
                   </span>
                   {copiado && (
-                    <span className="text-xs font-bold text-emerald-700">
+                    <span className="text-xs font-bold text-asr-verde">
                       Resumen copiado al portapapeles
                     </span>
                   )}
                 </div>
-                <pre className="mt-2 overflow-x-auto rounded-lg border border-slate-200 bg-white p-3 font-sans text-xs whitespace-pre-wrap text-slate-700">
+                <pre className="mt-2 max-h-44 overflow-auto rounded-lg border border-[#E2E8F0] bg-white p-3 font-sans text-xs whitespace-pre-wrap text-asr-gris">
                   {textoResumenRh}
                 </pre>
               </div>
             </div>
           )}
 
-          <div className="mt-4 border-t border-slate-100 pt-4">
+          {errorValidacion && (
+            <p
+              role="alert"
+              className="mt-4 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700"
+            >
+              {errorValidacion}
+            </p>
+          )}
+
+          <div className="mt-4 grid grid-cols-1 gap-2 border-t border-[#E2E8F0] pt-4 sm:grid-cols-2">
             <button
               type="button"
               onClick={copiarResumenRh}
-              disabled={!calculo}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-900 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-asr-verde px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-[#00733d]"
             >
-              <svg
-                className="h-4 w-4 shrink-0"
-                viewBox="0 0 20 20"
-                fill="currentColor"
-                aria-hidden="true"
-              >
-                <path d="M7 3.5A1.5 1.5 0 018.5 2h3.879a1.5 1.5 0 011.06.44l3.122 3.12A1.5 1.5 0 0117 6.622V12.5a1.5 1.5 0 01-1.5 1.5h-1v-3.379a3 3 0 00-.879-2.121L10.5 5.379A3 3 0 008.379 4.5H7v-1z" />
-                <path d="M4.5 6A1.5 1.5 0 003 7.5v9A1.5 1.5 0 004.5 18h7a1.5 1.5 0 001.5-1.5v-5.879a1.5 1.5 0 00-.44-1.06L9.44 6.439A1.5 1.5 0 008.378 6H4.5z" />
-              </svg>
+              {copiado ? (
+                <Check className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Copy className="h-4 w-4" aria-hidden="true" />
+              )}
               {copiado ? 'Resumen copiado' : 'Copiar resumen para RH'}
+            </button>
+
+            <button
+              type="button"
+              onClick={enviarPorWhatsApp}
+              className="inline-flex items-center justify-center gap-2 rounded-xl border border-asr-verde/35 bg-white px-4 py-2.5 text-sm font-semibold text-asr-verde transition-colors hover:bg-asr-verde/5"
+            >
+              <MessageCircle className="h-4 w-4" aria-hidden="true" />
+              Enviar por WhatsApp
             </button>
           </div>
         </div>
       </div>
+
+      {toastMensaje && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed right-4 bottom-4 left-4 z-50 mx-auto flex max-w-md items-center justify-between gap-3 rounded-2xl border border-asr-verde/30 bg-slate-900/95 px-4 py-3 text-sm font-medium text-white shadow-xl backdrop-blur-md"
+        >
+          <span className="inline-flex items-center gap-2">
+            <Check className="h-4 w-4 shrink-0 text-asr-acento" aria-hidden="true" />
+            {toastMensaje}
+          </span>
+          <button
+            type="button"
+            onClick={() => setToastMensaje('')}
+            aria-label="Cerrar aviso"
+            className="rounded-lg p-1 text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
     </section>
   )
 }
