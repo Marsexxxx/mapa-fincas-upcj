@@ -4,11 +4,19 @@ import AccesoPortal from './components/AccesoPortal'
 import { WHATSAPP_RECLUTAMIENTO_NUMERO } from './data/fincas'
 
 const FiltroCandidatos = lazy(() => import('./components/FiltroCandidatos'))
+const VisorRutasIngenio = lazy(() => import('./components/VisorRutasIngenio'))
 const MapaOperativo = lazy(() => import('./components/MapaOperativo'))
 
 const CLAVE_SESION_PERFIL = 'upcj_perfil_acceso'
 const URL_WHATSAPP_RECLUTAMIENTO = `https://wa.me/${WHATSAPP_RECLUTAMIENTO_NUMERO}`
 const URL_BOLSA_TRABAJO = 'https://vacantesupcjasrcotaxtla.netlify.app/'
+
+const MODOS_EMBEBIDOS = ['bolsa', 'aptitud', 'rutas-ingenio']
+
+const obtenerModoEmbebido = () => {
+  const modo = new URLSearchParams(window.location.search).get('embed')
+  return MODOS_EMBEBIDOS.includes(modo) ? modo : null
+}
 
 const tieneParametroFinca = () => {
   const slug = new URLSearchParams(window.location.search).get('finca')
@@ -33,7 +41,34 @@ const obtenerPerfilInicial = () => {
   return 'ninguno'
 }
 
+function VistaEmbebida({ modo }) {
+  return (
+    <div className="min-h-screen bg-[#f7f9fb] text-asr-gris">
+      <Suspense
+        fallback={
+          <div className="flex h-64 items-center justify-center text-sm font-medium text-asr-gris">
+            Cargando mapa...
+          </div>
+        }
+      >
+        {modo === 'rutas-ingenio' ? (
+          <VisorRutasIngenio />
+        ) : (
+          <main className="mx-auto w-full max-w-[1600px] px-2 py-2 sm:px-3">
+            <FiltroCandidatos modoEmbebido={true} />
+          </main>
+        )}
+      </Suspense>
+    </div>
+  )
+}
+
 export default function App() {
+  const modoEmbebido = obtenerModoEmbebido()
+  return modoEmbebido ? <VistaEmbebida modo={modoEmbebido} /> : <AppPrincipal />
+}
+
+function AppPrincipal() {
   const [perfil, setPerfil] = useState(obtenerPerfilInicial)
 
   const guardarPerfil = (nuevoPerfil) => {

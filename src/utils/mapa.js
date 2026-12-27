@@ -137,3 +137,54 @@ export function obtenerEstiloMarcador(finca) {
     dotClass: 'bg-asr-amarillo',
   }
 }
+
+export const construirUrlRutaGoogle = (origen, destino) =>
+  `https://www.google.com/maps/dir/?api=1&origin=${origen.lat},${origen.lng}&destination=${destino.lat},${destino.lng}&travelmode=driving`
+
+export function crearMarcadorIngenio(map, ingenio, alClic) {
+  const elemento = crearElementoMarcador({
+    color: COLORES_ASR.marino,
+    titulo: ingenio.nombre,
+    clase: 'upcj-ingenio upcj-con-nombre',
+  })
+  const pill = document.createElement('span')
+  pill.className = 'upcj-nombre'
+  pill.textContent = 'Ingenio San Nicolás'
+  elemento.appendChild(pill)
+  elemento.addEventListener('click', (evento) => {
+    evento.stopPropagation()
+    if (alClic) {
+      alClic(ingenio)
+    }
+  })
+  return crearMarcador(elemento, [ingenio.lng, ingenio.lat]).addTo(map)
+}
+
+export function registrarRutaIngenio(map, data) {
+  if (!map || !map.getStyle()) {
+    return
+  }
+  try {
+    asegurarFuente(map, 'ruta-ingenio', data)
+    if (!map.getLayer('ruta-ingenio-borde')) {
+      map.addLayer({
+        id: 'ruta-ingenio-borde',
+        type: 'line',
+        source: 'ruta-ingenio',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': '#111827', 'line-width': 9, 'line-opacity': 0.9 },
+      })
+    }
+    if (!map.getLayer('ruta-ingenio')) {
+      map.addLayer({
+        id: 'ruta-ingenio',
+        type: 'line',
+        source: 'ruta-ingenio',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': COLORES_ASR.amarillo, 'line-width': 5 },
+      })
+    }
+  } catch {
+    return
+  }
+}

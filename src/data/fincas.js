@@ -213,3 +213,15 @@ export const FINCAS = [
     mapsUrl: 'https://www.google.com/maps/search/?api=1&query=18.788969,-96.896758',
   },
 ]
+
+export const INGENIO_SAN_NICOLAS = {
+  id: 'ingenio-san-nicolas',
+  slug: 'ingenio-san-nicolas',
+  nombre: 'Ingenio San Nicolás (Destino de Caña)',
+  zona: 'Zona Cuichapa / Amatlán',
+  lat: 18.788135,
+  lng: -96.899341,
+  verificada: true,
+  esDestinoIngenio: true,
+  mapsUrl: 'https://maps.app.goo.gl/sgyaYQg1v78RsZ8A8?g_st=ac',
+}

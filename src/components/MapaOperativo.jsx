@@ -18,14 +18,17 @@ import {
   Send,
   X,
 } from 'lucide-react'
-import { FINCAS, ZONAS } from '../data/fincas'
+import { FINCAS, INGENIO_SAN_NICOLAS, ZONAS } from '../data/fincas'
 import {
   asegurarFuente,
   COLORES_ASR,
+  construirUrlRutaGoogle,
   crearElementoMarcador,
   crearMapa,
   crearMarcador,
+  crearMarcadorIngenio,
   obtenerEstiloMarcador,
+  registrarRutaIngenio,
   VUELO_FINCA,
 } from '../utils/mapa'
 import {
@@ -47,7 +50,12 @@ const COLOR_OPERADOR = '#1a73e8'
 const COLOR_MEDICION = '#FFDD09'
 const COLOR_MEDICION_BORDE = '#111827'
 const MEDICION_INICIAL = { activa: false, origenId: null, destinoId: null }
-const DATOS_VACIOS = { ruta: LINEA_VACIA, rutaGps: LINEA_VACIA, medicion: LINEA_VACIA }
+const DATOS_VACIOS = {
+  ruta: LINEA_VACIA,
+  rutaGps: LINEA_VACIA,
+  medicion: LINEA_VACIA,
+  rutaIngenio: LINEA_VACIA,
+}
 const OPCIONES_GPS = { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
 const ALTO_ETIQUETA_PX = 20
 const SEPARACION_ETIQUETA_PX = 4
@@ -270,6 +278,7 @@ function registrarCapasGeo(map, datos, anillosVisibles) {
   } catch {
     return
   }
+  registrarRutaIngenio(map, datos.rutaIngenio)
 }
 
 function BotonIcono({ onClick, icono: Icono, titulo }) {
@@ -323,6 +332,8 @@ export default function MapaOperativo() {
   const [rutaGps, setRutaGps] = useState(null)
   const [medicion, setMedicion] = useState(MEDICION_INICIAL)
   const [resultadoMedicion, setResultadoMedicion] = useState(null)
+  const [rutaIngenioId, setRutaIngenioId] = useState(null)
+  const [rutaIngenio, setRutaIngenio] = useState(null)
 
   const contenedorRef = useRef(null)
   const mapRef = useRef(null)
@@ -381,7 +392,21 @@ export default function MapaOperativo() {
   const rutaGpsActual = rutaGps && rutaGps.clave === claveRutaGps ? rutaGps : null
   const calculandoRutaGps = Boolean(claveRutaGps) && !rutaGpsActual
 
-  const mostrarReferencia = hayRuta && !ubicacion && !midiendoEntreFincas
+  const rutaIngenioActual =
+    fincaSeleccionada && rutaIngenioId === fincaSeleccionada.id && rutaIngenio && rutaIngenio.clave === rutaIngenioId
+      ? rutaIngenio
+      : null
+  const calculandoRutaIngenio = Boolean(
+    fincaSeleccionada && rutaIngenioId === fincaSeleccionada.id && !rutaIngenioActual
+  )
+
+  const lineaIngenio = useMemo(
+    () => (rutaIngenioActual ? crearFeatureLinea(rutaIngenioActual.geometry) : LINEA_VACIA),
+    [rutaIngenioActual]
+  )
+
+  const mostrarReferencia =
+    hayRuta && !ubicacion && !midiendoEntreFincas && !rutaIngenioActual
 
   const lineaReferencia = useMemo(
     () =>
@@ -464,6 +489,16 @@ export default function MapaOperativo() {
     }))
 
     const ocupados = []
+    const puntoIngenio = map.project([INGENIO_SAN_NICOLAS.lng, INGENIO_SAN_NICOLAS.lat])
+    if (enVista(puntoIngenio)) {
+      ocupados.push({
+        izquierda: puntoIngenio.x - 15 - SEPARACION_ETIQUETA_PX,
+        derecha: puntoIngenio.x + 15 + SEPARACION_ETIQUETA_PX,
+        arriba: puntoIngenio.y - 15 - SEPARACION_ETIQUETA_PX,
+        abajo: puntoIngenio.y + 15 + SEPARACION_ETIQUETA_PX,
+      })
+      ocupados.push(estimarRectanguloEtiqueta(puntoIngenio, 'Ingenio San Nicolás'.length))
+    }
     const mostrar = new Set()
     visibles
       .slice()
@@ -523,6 +558,7 @@ export default function MapaOperativo() {
   const seleccionarFinca = useCallback(
     (finca) => {
       setFincaSeleccionadaId(finca.id)
+      setRutaIngenioId(null)
       setErrorReporte('')
       setEnlaceCopiado(false)
       volarAFinca(finca)
@@ -602,6 +638,13 @@ export default function MapaOperativo() {
     const marcadorTaller = crearMarcador(elementoTaller, [TALLER.lng, TALLER.lat]).addTo(
       map
     )
+    const marcadorIngenio = crearMarcadorIngenio(map, INGENIO_SAN_NICOLAS, () => {
+      map.flyTo({
+        center: [INGENIO_SAN_NICOLAS.lng, INGENIO_SAN_NICOLAS.lat],
+        zoom: 13,
+        essential: true,
+      })
+    })
 
     const etiquetasAnillos = RADIOS_ANILLOS_KM.map((radio) => {
       const elemento = document.createElement('div')
@@ -638,6 +681,7 @@ export default function MapaOperativo() {
       etiquetasAnillos.forEach((marcador) => marcador.remove())
       etiquetasAnillosRef.current = []
       marcadorTaller.remove()
+      marcadorIngenio.remove()
       tallerElRef.current = null
       map.remove()
       mapRef.current = null
@@ -766,6 +810,41 @@ export default function MapaOperativo() {
   }, [medicion.origenId, medicion.destinoId, detenerOrbita])
 
   useEffect(() => {
+    const finca = FINCAS_POR_ID.get(rutaIngenioId)
+    if (!finca) {
+      return undefined
+    }
+    const controlador = new AbortController()
+    obtenerRutaSugerida(
+      finca.lng,
+      finca.lat,
+      INGENIO_SAN_NICOLAS.lng,
+      INGENIO_SAN_NICOLAS.lat,
+      controlador.signal
+    )
+      .then((resultado) => {
+        if (controlador.signal.aborted) {
+          return
+        }
+        setRutaIngenio({ clave: finca.id, ...resultado })
+        const map = mapRef.current
+        if (map) {
+          detenerOrbita()
+          map.fitBounds(
+            calcularLimites([
+              [finca.lng, finca.lat],
+              [INGENIO_SAN_NICOLAS.lng, INGENIO_SAN_NICOLAS.lat],
+              ...resultado.geometry.coordinates,
+            ]),
+            { padding: obtenerPaddingVista(), duration: 1100, pitch: 0, bearing: 0, maxZoom: 15 }
+          )
+        }
+      })
+      .catch(() => undefined)
+    return () => controlador.abort()
+  }, [rutaIngenioId, detenerOrbita])
+
+  useEffect(() => {
     const map = mapRef.current
     anillosVisiblesRef.current = anillosVisibles
     if (!map) {
@@ -789,7 +868,12 @@ export default function MapaOperativo() {
   }, [anillosVisibles, mapaListo])
 
   useEffect(() => {
-    datosRef.current = { ruta: lineaReferencia, rutaGps: lineaGps, medicion: lineaMedicion }
+    datosRef.current = {
+      ruta: lineaReferencia,
+      rutaGps: lineaGps,
+      medicion: lineaMedicion,
+      rutaIngenio: lineaIngenio,
+    }
     const map = mapRef.current
     if (!map || !map.isStyleLoaded()) {
       return
@@ -799,6 +883,7 @@ export default function MapaOperativo() {
         ['ruta', lineaReferencia],
         ['ruta-gps', lineaGps],
         ['medicion', lineaMedicion],
+        ['ruta-ingenio', lineaIngenio],
       ].forEach(([id, datos]) => {
         const fuente = map.getSource(id)
         if (fuente) {
@@ -808,7 +893,7 @@ export default function MapaOperativo() {
     } catch {
       return
     }
-  }, [lineaReferencia, lineaGps, lineaMedicion, mapaListo])
+  }, [lineaReferencia, lineaGps, lineaMedicion, lineaIngenio, mapaListo])
 
   useEffect(() => {
     if (!mapaListo || !mostrarReferencia) {
@@ -915,6 +1000,7 @@ export default function MapaOperativo() {
 
   const cerrarFicha = () => {
     setFincaSeleccionadaId(null)
+    setRutaIngenioId(null)
     setErrorReporte('')
     setMedicion(MEDICION_INICIAL)
     detenerOrbita()
@@ -941,6 +1027,7 @@ export default function MapaOperativo() {
 
   const iniciarMedicion = (origenId) => {
     detenerOrbita()
+    setRutaIngenioId(null)
     setMedicion({ activa: true, origenId, destinoId: null })
   }
 
@@ -1354,7 +1441,68 @@ export default function MapaOperativo() {
               </div>
             )}
 
+            {(calculandoRutaIngenio || rutaIngenioActual) && (
+              <div className="mt-2 rounded-xl border border-[#e5c700] bg-asr-amarillo/25 p-2.5 text-xs">
+                {calculandoRutaIngenio ? (
+                  <p className="flex items-center gap-1.5 font-semibold text-asr-marino">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    Calculando ruta al Ingenio San Nicolás...
+                  </p>
+                ) : (
+                  <>
+                    <p className="flex flex-wrap items-center gap-x-1.5 font-bold text-asr-marino">
+                      <Route className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      Al Ingenio San Nicolás: {rutaIngenioActual.distanciaKm} km · ~
+                      {formatearTiempo(rutaIngenioActual.duracionMin)}
+                      {!rutaIngenioActual.esCarretera && (
+                        <span className="rounded-full border border-[#e5c700] bg-asr-amarillo px-2 py-0.5 text-[10px] font-semibold text-slate-900">
+                          Línea directa
+                        </span>
+                      )}
+                    </p>
+                    <a
+                      href={construirUrlRutaGoogle(fincaSeleccionada, INGENIO_SAN_NICOLAS)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-2 inline-flex items-center gap-1.5 font-semibold text-asr-marino underline"
+                    >
+                      <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
+                      Abrir ruta completa en Google Maps
+                    </a>
+                  </>
+                )}
+              </div>
+            )}
+
             <div className="mt-3 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMedicion(MEDICION_INICIAL)
+                  setRutaIngenioId(fincaSeleccionada.id)
+                  if (rutaIngenioActual && mapRef.current) {
+                    detenerOrbita()
+                    mapRef.current.fitBounds(
+                      calcularLimites([
+                        [fincaSeleccionada.lng, fincaSeleccionada.lat],
+                        [INGENIO_SAN_NICOLAS.lng, INGENIO_SAN_NICOLAS.lat],
+                        ...rutaIngenioActual.geometry.coordinates,
+                      ]),
+                      {
+                        padding: obtenerPaddingVista(),
+                        duration: 1100,
+                        pitch: 0,
+                        bearing: 0,
+                        maxZoom: 15,
+                      }
+                    )
+                  }
+                }}
+                className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#e5c700] bg-asr-marino px-3.5 py-2.5 text-sm font-semibold text-asr-amarillo shadow-xs transition-colors hover:bg-[#002a52]"
+              >
+                <Route className="h-4 w-4" aria-hidden="true" />
+                Ver ruta al Ingenio San Nicolás
+              </button>
               <a
                 href={fincaSeleccionada.mapsUrl}
                 target="_blank"

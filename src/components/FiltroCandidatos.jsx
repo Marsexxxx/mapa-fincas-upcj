@@ -199,7 +199,7 @@ async function copiarTextoPortapapeles(texto) {
   }
 }
 
-export default function FiltroCandidatos() {
+export default function FiltroCandidatos({ modoEmbebido = false }) {
   const tallerBase = useMemo(
     () => FINCAS.find((f) => f.id === 'taller-agricola-asr') || FINCAS[0],
     []
@@ -753,109 +753,111 @@ export default function FiltroCandidatos() {
   return (
     <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
       <div className="space-y-4 lg:col-span-7">
-        <div className="asr-card rounded-2xl p-4 sm:p-5">
-          <div className="border-b border-[#E2E8F0] pb-3">
-            <h2 className="text-base font-bold text-asr-marino sm:text-lg">
-              1. Datos del candidato
-            </h2>
-            <p className="mt-0.5 text-xs text-asr-gris sm:text-sm">
-              Completa los datos de traslado para evaluar cercanía con las fincas.
-            </p>
-          </div>
-
-          <div className="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-            <div>
-              <label
-                htmlFor="candidato-nombre"
-                className="mb-1 block text-xs font-semibold text-asr-gris sm:text-sm"
-              >
-                Nombre completo <span className="text-red-600">*</span>
-              </label>
-              <input
-                id="candidato-nombre"
-                type="text"
-                required
-                value={nombreCompleto}
-                onChange={(e) => {
-                  setNombreCompleto(e.target.value)
-                  setErrorValidacion('')
-                  setCopiado(false)
-                }}
-                placeholder="Ingresa nombre completo"
-                className={CLASE_CAMPO}
-              />
+        {!modoEmbebido && (
+          <div className="asr-card rounded-2xl p-4 sm:p-5">
+            <div className="border-b border-[#E2E8F0] pb-3">
+              <h2 className="text-base font-bold text-asr-marino sm:text-lg">
+                1. Datos del candidato
+              </h2>
+              <p className="mt-0.5 text-xs text-asr-gris sm:text-sm">
+                Completa los datos de traslado para evaluar cercanía con las fincas.
+              </p>
             </div>
 
-            <div>
-              <div className="mb-1 flex items-center justify-between gap-2">
+            <div className="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+              <div>
                 <label
-                  htmlFor="candidato-localidad"
-                  className="block text-xs font-semibold text-asr-gris sm:text-sm"
+                  htmlFor="candidato-nombre"
+                  className="mb-1 block text-xs font-semibold text-asr-gris sm:text-sm"
                 >
-                  Localidad / Municipio
+                  Nombre completo <span className="text-red-600">*</span>
                 </label>
-                {detectandoLocalidad && (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-asr-verde">
-                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                    Detectando...
-                  </span>
-                )}
+                <input
+                  id="candidato-nombre"
+                  type="text"
+                  required
+                  value={nombreCompleto}
+                  onChange={(e) => {
+                    setNombreCompleto(e.target.value)
+                    setErrorValidacion('')
+                    setCopiado(false)
+                  }}
+                  placeholder="Ingresa nombre completo"
+                  className={CLASE_CAMPO}
+                />
               </div>
-              <input
-                id="candidato-localidad"
-                type="text"
-                value={localidad}
-                onChange={(e) => {
-                  setLocalidad(e.target.value)
-                  setCopiado(false)
-                }}
-                placeholder="Ingresa localidad o municipio"
-                className={CLASE_CAMPO}
-              />
-            </div>
 
-            <div>
-              <label
-                htmlFor="candidato-transporte"
-                className="mb-1 block text-xs font-semibold text-asr-gris sm:text-sm"
-              >
-                Medio de transporte <span className="text-red-600">*</span>
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="candidato-localidad"
+                    className="block text-xs font-semibold text-asr-gris sm:text-sm"
+                  >
+                    Localidad / Municipio
+                  </label>
+                  {detectandoLocalidad && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-asr-verde">
+                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                      Detectando...
+                    </span>
+                  )}
+                </div>
+                <input
+                  id="candidato-localidad"
+                  type="text"
+                  value={localidad}
+                  onChange={(e) => {
+                    setLocalidad(e.target.value)
+                    setCopiado(false)
+                  }}
+                  placeholder="Ingresa localidad o municipio"
+                  className={CLASE_CAMPO}
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="candidato-transporte"
+                  className="mb-1 block text-xs font-semibold text-asr-gris sm:text-sm"
+                >
+                  Medio de transporte <span className="text-red-600">*</span>
+                </label>
+                <input
+                  id="candidato-transporte"
+                  type="text"
+                  required
+                  value={medioTransporte}
+                  onChange={(e) => {
+                    setMedioTransporte(e.target.value)
+                    setErrorValidacion('')
+                    setCopiado(false)
+                  }}
+                  placeholder="Ej. Moto propia, transporte público, auto, requiero transporte"
+                  className={CLASE_CAMPO}
+                />
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2.5 self-end rounded-xl border border-[#E2E8F0] bg-slate-50/70 px-3 py-2.5 text-sm text-slate-800 transition-colors hover:border-asr-verde/40">
+                <input
+                  type="checkbox"
+                  checked={disponibleRotar}
+                  onChange={(e) => {
+                    setDisponibleRotar(e.target.checked)
+                    setCopiado(false)
+                  }}
+                  className="h-4 w-4 rounded border-asr-gris-claro text-asr-verde accent-asr-verde focus:ring-asr-verde"
+                />
+                <span className="font-medium">Disponibilidad para rotar fincas</span>
               </label>
-              <input
-                id="candidato-transporte"
-                type="text"
-                required
-                value={medioTransporte}
-                onChange={(e) => {
-                  setMedioTransporte(e.target.value)
-                  setErrorValidacion('')
-                  setCopiado(false)
-                }}
-                placeholder="Ej. Moto propia, transporte público, auto, requiero transporte"
-                className={CLASE_CAMPO}
-              />
             </div>
-
-            <label className="flex cursor-pointer items-center gap-2.5 self-end rounded-xl border border-[#E2E8F0] bg-slate-50/70 px-3 py-2.5 text-sm text-slate-800 transition-colors hover:border-asr-verde/40">
-              <input
-                type="checkbox"
-                checked={disponibleRotar}
-                onChange={(e) => {
-                  setDisponibleRotar(e.target.checked)
-                  setCopiado(false)
-                }}
-                className="h-4 w-4 rounded border-asr-gris-claro text-asr-verde accent-asr-verde focus:ring-asr-verde"
-              />
-              <span className="font-medium">Disponibilidad para rotar fincas</span>
-            </label>
           </div>
-        </div>
+        )}
 
         <div className="asr-card rounded-2xl p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-bold text-asr-marino sm:text-lg">
-                2. Ubicación de residencia
+                {modoEmbebido ? 'Ubicación de residencia' : '2. Ubicación de residencia'}
               </h2>
               <p className="mt-0.5 text-xs text-asr-gris">
                 Busca tu localidad, usa tu GPS o haz clic directamente en el mapa.
@@ -954,6 +956,9 @@ export default function FiltroCandidatos() {
               <>
                 <span>
                   Punto marcado ({ORIGENES[ubicacion.origen]}):{' '}
+                  {modoEmbebido && localidad && (
+                    <strong className="text-asr-marino">{localidad} · </strong>
+                  )}
                   <strong className="font-mono text-slate-800">
                     {ubicacion.lat}, {ubicacion.lng}
                   </strong>
@@ -962,6 +967,9 @@ export default function FiltroCandidatos() {
                   type="button"
                   onClick={() => {
                     setUbicacion(null)
+                    if (modoEmbebido) {
+                      setLocalidad('')
+                    }
                     setCopiado(false)
                   }}
                   className="font-semibold text-asr-gris hover:text-slate-900"
@@ -977,77 +985,87 @@ export default function FiltroCandidatos() {
       </div>
 
       <div className="lg:col-span-5">
-        <div className="asr-card rounded-2xl p-4 sm:p-5 lg:sticky lg:top-20">
+        <div
+          className={`asr-card rounded-2xl p-4 sm:p-5 lg:sticky ${
+            modoEmbebido ? 'lg:top-3' : 'lg:top-20'
+          }`}
+        >
           <h2 className="text-base font-bold text-asr-marino sm:text-lg">
-            3. Análisis de viabilidad y fincas cercanas
+            {modoEmbebido
+              ? 'Distancia al Taller y fincas cercanas'
+              : '3. Análisis de viabilidad y fincas cercanas'}
           </h2>
 
           {!calculo ? (
             <div className="mt-4 rounded-xl border border-dashed border-[#CBD5E1] bg-slate-50/80 p-6 text-center text-sm text-asr-gris">
               Busca tu localidad, marca tu residencia en el mapa o utiliza{' '}
               <strong className="text-asr-marino">Usar mi ubicación actual</strong> para calcular
-              la distancia al Taller Agrícola ASR, las 5 fincas más cercanas y el semáforo de
-              viabilidad.
+              la distancia al Taller Agrícola ASR
+              {modoEmbebido
+                ? ' y las 5 fincas más cercanas.'
+                : ', las 5 fincas más cercanas y el semáforo de viabilidad.'}
             </div>
           ) : (
             <div className="mt-4 space-y-4">
-              <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/70 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <span className="text-xs font-semibold tracking-wide text-asr-gris uppercase">
-                      Semáforo de viabilidad
-                    </span>
-                    <div className="mt-1.5">
-                      <span
-                        className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-sm font-bold ${calculo.viabilidad.badgeClass}`}
-                      >
-                        <span
-                          className="h-2.5 w-2.5 rounded-full"
-                          style={{ backgroundColor: calculo.viabilidad.color }}
-                        />
-                        {calculo.viabilidad.nivel}
+              {!modoEmbebido && (
+                <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/70 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <span className="text-xs font-semibold tracking-wide text-asr-gris uppercase">
+                        Semáforo de viabilidad
                       </span>
+                      <div className="mt-1.5">
+                        <span
+                          className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-sm font-bold ${calculo.viabilidad.badgeClass}`}
+                        >
+                          <span
+                            className="h-2.5 w-2.5 rounded-full"
+                            style={{ backgroundColor: calculo.viabilidad.color }}
+                          />
+                          {calculo.viabilidad.nivel}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div
+                      className="flex items-center gap-1.5 rounded-full border border-white bg-white/80 px-2.5 py-1.5 shadow-xs"
+                      aria-label={`Semáforo: ${calculo.viabilidad.nivel}`}
+                    >
+                      <span
+                        className={`h-3.5 w-3.5 rounded-full ${
+                          calculo.viabilidad.nivel === 'Revisar traslado'
+                            ? 'bg-asr-naranja ring-2 ring-asr-naranja/30'
+                            : 'bg-slate-200'
+                        }`}
+                      />
+                      <span
+                        className={`h-3.5 w-3.5 rounded-full ${
+                          calculo.viabilidad.nivel === 'Media'
+                            ? 'bg-asr-amarillo ring-2 ring-asr-amarillo/40'
+                            : 'bg-slate-200'
+                        }`}
+                      />
+                      <span
+                        className={`h-3.5 w-3.5 rounded-full ${
+                          calculo.viabilidad.nivel === 'Alta'
+                            ? 'bg-asr-verde ring-2 ring-asr-verde/30'
+                            : 'bg-slate-200'
+                        }`}
+                      />
                     </div>
                   </div>
 
-                  <div
-                    className="flex items-center gap-1.5 rounded-full border border-white bg-white/80 px-2.5 py-1.5 shadow-xs"
-                    aria-label={`Semáforo: ${calculo.viabilidad.nivel}`}
-                  >
-                    <span
-                      className={`h-3.5 w-3.5 rounded-full ${
-                        calculo.viabilidad.nivel === 'Revisar traslado'
-                          ? 'bg-asr-naranja ring-2 ring-asr-naranja/30'
-                          : 'bg-slate-200'
-                      }`}
-                    />
-                    <span
-                      className={`h-3.5 w-3.5 rounded-full ${
-                        calculo.viabilidad.nivel === 'Media'
-                          ? 'bg-asr-amarillo ring-2 ring-asr-amarillo/40'
-                          : 'bg-slate-200'
-                      }`}
-                    />
-                    <span
-                      className={`h-3.5 w-3.5 rounded-full ${
-                        calculo.viabilidad.nivel === 'Alta'
-                          ? 'bg-asr-verde ring-2 ring-asr-verde/30'
-                          : 'bg-slate-200'
-                      }`}
-                    />
-                  </div>
-                </div>
-
-                <p className="mt-2 text-xs text-asr-gris sm:text-sm">
-                  {calculo.viabilidad.descripcion}
-                </p>
-
-                {!medioTransporte.trim() && (
-                  <p className="mt-1.5 text-xs font-medium text-[#a8501f]">
-                    Escribe tu medio de transporte para ajustar la evaluación.
+                  <p className="mt-2 text-xs text-asr-gris sm:text-sm">
+                    {calculo.viabilidad.descripcion}
                   </p>
-                )}
-              </div>
+
+                  {!medioTransporte.trim() && (
+                    <p className="mt-1.5 text-xs font-medium text-[#a8501f]">
+                      Escribe tu medio de transporte para ajustar la evaluación.
+                    </p>
+                  )}
+                </div>
+              )}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/70 p-3.5">
@@ -1107,6 +1125,7 @@ export default function FiltroCandidatos() {
                 </ul>
               </div>
 
+              {!modoEmbebido && (
               <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/70 p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-asr-marino">
@@ -1122,10 +1141,11 @@ export default function FiltroCandidatos() {
                   {textoResumenRh}
                 </pre>
               </div>
+              )}
             </div>
           )}
 
-          {errorValidacion && (
+          {!modoEmbebido && errorValidacion && (
             <p
               role="alert"
               className="mt-4 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700"
@@ -1134,6 +1154,7 @@ export default function FiltroCandidatos() {
             </p>
           )}
 
+          {!modoEmbebido && (
           <div className="mt-4 grid grid-cols-1 gap-2 border-t border-[#E2E8F0] pt-4 sm:grid-cols-2">
             <button
               type="button"
@@ -1157,6 +1178,7 @@ export default function FiltroCandidatos() {
               Enviar por WhatsApp
             </button>
           </div>
+          )}
         </div>
       </div>
 

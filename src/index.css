@@ -258,3 +258,23 @@ body {
   background: rgba(255, 255, 255, 0.8) !important;
   backdrop-filter: blur(8px);
 }
+
+.upcj-marker.upcj-ingenio {
+  width: 30px;
+  height: 30px;
+  z-index: 4;
+}
+
+.upcj-marker.upcj-ingenio .upcj-punto {
+  inset: 3px;
+  background: #003a70;
+  border: 4px solid #ffdd09;
+  box-shadow: 0 0 0 2px #003a70, 0 3px 10px rgba(0, 0, 0, 0.55);
+}
+
+.upcj-marker.upcj-ingenio .upcj-nombre {
+  color: #ffdd09;
+  background: #003a70;
+  border-color: #ffdd09;
+  margin-left: 2px;
+}
