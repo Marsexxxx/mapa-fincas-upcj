@@ -28,14 +28,41 @@
   --asr-borde: #e2e8f0;
 }
 
+html,
 body {
+  min-height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: manipulation;
   color: var(--asr-gris);
   background: #f7f9fb;
+}
+
+#root {
+  min-height: 100%;
+  width: 100%;
+  overflow-y: visible;
 }
 
 .maplibregl-map {
   font-family: inherit;
   z-index: 0;
+}
+
+.maplibregl-canvas-container.maplibregl-cooperative-gestures,
+.maplibregl-canvas-container.maplibregl-cooperative-gestures .maplibregl-canvas {
+  touch-action: pan-x pan-y !important;
+}
+
+.maplibregl-cooperative-gesture-screen {
+  z-index: 20;
+  text-align: center;
+  font-size: 0.95rem;
+  font-weight: 600;
+  padding: 1rem 1.25rem;
+  background: rgba(0, 58, 112, 0.74);
+  backdrop-filter: blur(4px);
 }
 
 @layer components {

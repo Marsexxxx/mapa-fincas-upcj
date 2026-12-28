@@ -40,6 +40,12 @@ import {
   RADIOS_ANILLOS_KM,
 } from '../utils/geo'
 
+const LOCALE_GESTOS_ES = {
+  'CooperativeGesturesHandler.MobileHelpText': 'Usa dos dedos para mover el mapa',
+  'CooperativeGesturesHandler.WindowsHelpText': 'Usa Ctrl + rueda para acercar el mapa',
+  'CooperativeGesturesHandler.MacHelpText': 'Usa ⌘ + rueda para acercar el mapa',
+}
+
 const ZONAS_FILTRO = ['Todas', ...ZONAS]
 
 const TALLER = FINCAS.find((f) => f.id === 'taller-agricola-asr') || FINCAS[0]
@@ -78,6 +84,12 @@ const SECUENCIA_TRAZO = [
   [0, 3.5, 3, 0.5],
 ]
 
+const detectarPantallaTactilOCompacta = () => {
+  const esTactilOCompacto =
+    window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 1024
+  return esTactilOCompacto
+}
+
 const normalizarTexto = (texto) =>
   texto
     .normalize('NFD')
@@ -87,10 +99,26 @@ const normalizarTexto = (texto) =>
 
 const FINCAS_POR_ID = new Map(FINCAS.map((finca) => [finca.id, finca]))
 
-const obtenerPaddingVista = () =>
-  window.innerWidth >= 1024
-    ? { top: 90, bottom: 230, left: 400, right: 90 }
-    : { top: 80, bottom: 260, left: 40, right: 60 }
+const obtenerPaddingVista = (contenedor, modoCompacto) => {
+  const ancho = contenedor ? contenedor.clientWidth : 0
+  const alto = contenedor ? contenedor.clientHeight : 0
+  if (modoCompacto) {
+    const maxV = Math.max(16, Math.floor(alto * 0.22))
+    const maxH = Math.max(16, Math.floor(ancho * 0.18))
+    return {
+      top: Math.min(60, maxV),
+      bottom: Math.min(36, maxV),
+      left: Math.min(36, maxH),
+      right: Math.min(36, maxH),
+    }
+  }
+  return {
+    top: Math.min(90, Math.max(24, Math.floor(alto * 0.18))),
+    bottom: Math.min(230, Math.max(36, Math.floor(alto * 0.36))),
+    left: Math.min(400, Math.max(40, Math.floor(ancho * 0.38))),
+    right: Math.min(90, Math.max(24, Math.floor(ancho * 0.15))),
+  }
+}
 
 const nombreCorto = (finca) =>
   finca.id === 'taller-agricola-asr'
@@ -281,40 +309,60 @@ function registrarCapasGeo(map, datos, anillosVisibles) {
   registrarRutaIngenio(map, datos.rutaIngenio)
 }
 
-function BotonIcono({ onClick, icono: Icono, titulo }) {
+function BotonIcono({ onClick, icono: Icono, titulo, compacto = false }) {
   return (
     <button
       type="button"
       onClick={onClick}
       title={titulo}
       aria-label={titulo}
-      className="glass inline-flex shrink-0 items-center justify-center rounded-xl p-2 text-asr-gris transition-all hover:-translate-y-px hover:bg-white hover:text-asr-marino"
+      className={`glass inline-flex shrink-0 items-center justify-center text-asr-gris transition-all hover:bg-white hover:text-asr-marino ${
+        compacto ? 'rounded-lg p-1.5' : 'rounded-xl p-2 hover:-translate-y-px'
+      }`}
     >
-      <Icono className="h-4 w-4" aria-hidden="true" />
+      <Icono className={compacto ? 'h-3.5 w-3.5' : 'h-4 w-4'} aria-hidden="true" />
     </button>
   )
 }
 
-function BotonControl({ activo, onClick, icono: Icono, children, titulo }) {
+function BotonControl({
+  activo,
+  onClick,
+  icono: Icono,
+  children,
+  titulo,
+  compacto = false,
+  girando = false,
+}) {
   return (
     <button
       type="button"
       onClick={onClick}
       aria-pressed={activo}
       title={titulo}
-      className={`glass inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-all hover:-translate-y-px sm:text-sm ${
+      className={`glass inline-flex shrink-0 items-center font-semibold transition-all ${
+        compacto
+          ? 'gap-1 rounded-lg px-2 py-1 text-[11px]'
+          : 'gap-1.5 rounded-xl px-3 py-2 text-xs hover:-translate-y-px sm:text-sm'
+      } ${
         activo
           ? 'border-asr-verde bg-asr-verde text-white'
           : 'text-asr-gris hover:border-asr-verde/40 hover:bg-white hover:text-asr-marino'
       }`}
     >
-      <Icono className="h-4 w-4 shrink-0" aria-hidden="true" />
+      <Icono
+        className={`${compacto ? 'h-3.5 w-3.5' : 'h-4 w-4'} shrink-0 ${
+          girando ? 'animate-spin' : ''
+        }`}
+        aria-hidden="true"
+      />
       {children}
     </button>
   )
 }
 
 export default function MapaOperativo() {
+  const [esTactilOCompacto, setEsTactilOCompacto] = useState(detectarPantallaTactilOCompacta)
   const [busqueda, setBusqueda] = useState('')
   const [zona, setZona] = useState('Todas')
   const [soloAproximadas, setSoloAproximadas] = useState(false)
@@ -350,6 +398,27 @@ export default function MapaOperativo() {
   const fincaInicialRef = useRef(fincaSeleccionadaId)
   const tarjetasRef = useRef({})
   const copiaTimerRef = useRef(0)
+  const cargadoRef = useRef(false)
+  const esTactilOCompactoRef = useRef(esTactilOCompacto)
+
+  useEffect(() => {
+    esTactilOCompactoRef.current = esTactilOCompacto
+  }, [esTactilOCompacto])
+
+  useEffect(() => {
+    const mediaCoarse = window.matchMedia('(pointer: coarse)')
+    const actualizarModo = () => {
+      const compacto = mediaCoarse.matches || window.innerWidth < 1024
+      esTactilOCompactoRef.current = compacto
+      setEsTactilOCompacto(compacto)
+    }
+    window.addEventListener('resize', actualizarModo)
+    mediaCoarse.addEventListener('change', actualizarModo)
+    return () => {
+      window.removeEventListener('resize', actualizarModo)
+      mediaCoarse.removeEventListener('change', actualizarModo)
+    }
+  }, [])
 
   const fincasFiltradas = useMemo(() => {
     const termino = normalizarTexto(busqueda)
@@ -393,7 +462,10 @@ export default function MapaOperativo() {
   const calculandoRutaGps = Boolean(claveRutaGps) && !rutaGpsActual
 
   const rutaIngenioActual =
-    fincaSeleccionada && rutaIngenioId === fincaSeleccionada.id && rutaIngenio && rutaIngenio.clave === rutaIngenioId
+    fincaSeleccionada &&
+    rutaIngenioId === fincaSeleccionada.id &&
+    rutaIngenio &&
+    rutaIngenio.clave === rutaIngenioId
       ? rutaIngenio
       : null
   const calculandoRutaIngenio = Boolean(
@@ -447,13 +519,17 @@ export default function MapaOperativo() {
 
   const resolverColisiones = useCallback(() => {
     const map = mapRef.current
-    if (!map) {
+    const contenedor = contenedorRef.current
+    if (!map || !contenedor || contenedor.clientWidth <= 0 || contenedor.clientHeight <= 0) {
       return
     }
     const { seleccionId, segundaId } = prioridadRef.current
     const lienzo = map.getCanvas()
     const ancho = lienzo.clientWidth
     const alto = lienzo.clientHeight
+    if (ancho <= 0 || alto <= 0) {
+      return
+    }
 
     const entradas = []
     marcadoresRef.current.forEach(({ elemento }, id) => entradas.push({ id, elemento }))
@@ -538,15 +614,17 @@ export default function MapaOperativo() {
   const volarAFinca = useCallback(
     (finca) => {
       const map = mapRef.current
-      if (!map) {
+      const contenedor = contenedorRef.current
+      if (!map || !contenedor || contenedor.clientWidth <= 0 || contenedor.clientHeight <= 0) {
         return
       }
       detenerOrbita()
+      const usar3d = !esTactilOCompactoRef.current || map.getPitch() > 1
       map.flyTo({
         center: [finca.lng, finca.lat],
-        zoom: VUELO_FINCA.zoom,
-        pitch: VUELO_FINCA.pitch,
-        bearing: VUELO_FINCA.bearing,
+        zoom: esTactilOCompactoRef.current ? 14.4 : VUELO_FINCA.zoom,
+        pitch: usar3d ? VUELO_FINCA.pitch : 0,
+        bearing: usar3d ? VUELO_FINCA.bearing : 0,
         speed: VUELO_FINCA.speed,
         curve: VUELO_FINCA.curve,
         essential: true,
@@ -562,9 +640,11 @@ export default function MapaOperativo() {
       setErrorReporte('')
       setEnlaceCopiado(false)
       volarAFinca(finca)
-      const tarjeta = tarjetasRef.current[finca.id]
-      if (tarjeta) {
-        tarjeta.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      if (!esTactilOCompactoRef.current) {
+        const tarjeta = tarjetasRef.current[finca.id]
+        if (tarjeta) {
+          tarjeta.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+        }
       }
     },
     [volarAFinca]
@@ -580,23 +660,41 @@ export default function MapaOperativo() {
     const solicitudUbicacion = solicitudUbicacionRef.current
     const marcadores = marcadoresRef.current
     const fincaInicial = FINCAS.find((f) => f.id === fincaInicialRef.current)
-
     const contenedor = contenedorRef.current
+    const esCompactoInicial =
+      window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 1024
+
+    cargadoRef.current = false
+
     const map = crearMapa(contenedor, {
       centro: [TALLER.lng, TALLER.lat],
-      zoom: 10,
+      zoom: esCompactoInicial ? 9.2 : 10,
+      cooperativeGestures: esCompactoInicial,
+      locale: LOCALE_GESTOS_ES,
     })
     mapRef.current = map
 
-    const observador = new ResizeObserver(() => {
-      if (mapRef.current) {
+    const sincronizarTamano = () => {
+      if (
+        mapRef.current &&
+        contenedorRef.current &&
+        contenedor.clientWidth > 0 &&
+        contenedor.clientHeight > 0
+      ) {
         mapRef.current.resize()
+        programarColisiones()
       }
-    })
+    }
+
+    const observador = new ResizeObserver(sincronizarTamano)
     observador.observe(contenedor)
+    const timer100 = window.setTimeout(sincronizarTamano, 100)
+    const timer350 = window.setTimeout(sincronizarTamano, 350)
 
     const alCargarEstilo = () => {
-      registrarCapasGeo(map, datosRef.current, anillosVisiblesRef.current)
+      if (cargadoRef.current && map.isStyleLoaded()) {
+        registrarCapasGeo(map, datosRef.current, anillosVisiblesRef.current)
+      }
     }
     const alInteractuar = () => detenerOrbita()
     const alCambiarPitch = () => setModo3d(map.getPitch() > 1)
@@ -609,11 +707,15 @@ export default function MapaOperativo() {
     map.on('move', programarColisiones)
     map.on('zoom', programarColisiones)
     map.on('resize', programarColisiones)
+
     const alCargar = () => {
+      cargadoRef.current = true
       if (map.isStyleLoaded()) {
         registrarCapasGeo(map, datosRef.current, anillosVisiblesRef.current)
       }
-      map.resize()
+      if (contenedor.clientWidth > 0 && contenedor.clientHeight > 0) {
+        map.resize()
+      }
       setMapaListo(true)
       if (fincaInicial) {
         volarAFinca(fincaInicial)
@@ -632,18 +734,22 @@ export default function MapaOperativo() {
     agregarNombre(elementoTaller, TALLER)
     elementoTaller.addEventListener('click', (evento) => {
       evento.stopPropagation()
-      manejarSeleccionRef.current(TALLER)
+      if (manejarSeleccionRef.current) {
+        manejarSeleccionRef.current(TALLER)
+      }
     })
     tallerElRef.current = elementoTaller
     const marcadorTaller = crearMarcador(elementoTaller, [TALLER.lng, TALLER.lat]).addTo(
       map
     )
     const marcadorIngenio = crearMarcadorIngenio(map, INGENIO_SAN_NICOLAS, () => {
-      map.flyTo({
-        center: [INGENIO_SAN_NICOLAS.lng, INGENIO_SAN_NICOLAS.lat],
-        zoom: 13,
-        essential: true,
-      })
+      if (contenedor.clientWidth > 0 && contenedor.clientHeight > 0) {
+        map.flyTo({
+          center: [INGENIO_SAN_NICOLAS.lng, INGENIO_SAN_NICOLAS.lat],
+          zoom: 13,
+          essential: true,
+        })
+      }
     })
 
     const etiquetasAnillos = RADIOS_ANILLOS_KM.map((radio) => {
@@ -659,6 +765,8 @@ export default function MapaOperativo() {
     etiquetasAnillosRef.current = etiquetasAnillos
 
     return () => {
+      window.clearTimeout(timer100)
+      window.clearTimeout(timer350)
       observador.disconnect()
       map.off('style.load', alCargarEstilo)
       map.off('pitchend', alCambiarPitch)
@@ -685,9 +793,39 @@ export default function MapaOperativo() {
       tallerElRef.current = null
       map.remove()
       mapRef.current = null
+      cargadoRef.current = false
       setMapaListo(false)
     }
   }, [detenerOrbita, programarColisiones, volarAFinca])
+
+  useEffect(() => {
+    const map = mapRef.current
+    const contenedor = contenedorRef.current
+    if (!map) {
+      return undefined
+    }
+    if (map.cooperativeGestures) {
+      if (esTactilOCompacto) {
+        map.cooperativeGestures.enable()
+      } else {
+        map.cooperativeGestures.disable()
+      }
+    }
+    const ajustar = () => {
+      if (
+        mapRef.current &&
+        contenedor &&
+        contenedor.clientWidth > 0 &&
+        contenedor.clientHeight > 0
+      ) {
+        mapRef.current.resize()
+        programarColisiones()
+      }
+    }
+    ajustar()
+    const timer = window.setTimeout(ajustar, 120)
+    return () => window.clearTimeout(timer)
+  }, [esTactilOCompacto, programarColisiones])
 
   useEffect(() => {
     const map = mapRef.current
@@ -709,7 +847,9 @@ export default function MapaOperativo() {
         agregarNombre(elemento, finca)
         elemento.addEventListener('click', (evento) => {
           evento.stopPropagation()
-          manejarSeleccionRef.current(finca)
+          if (manejarSeleccionRef.current) {
+            manejarSeleccionRef.current(finca)
+          }
         })
         const marcador = crearMarcador(elemento, [finca.lng, finca.lat]).addTo(map)
         marcadores.set(finca.id, { marcador, elemento })
@@ -787,13 +927,20 @@ export default function MapaOperativo() {
     const controlador = new AbortController()
     const ajustarVista = (extra) => {
       const map = mapRef.current
-      if (!map) {
+      const contenedor = contenedorRef.current
+      if (!map || !contenedor || contenedor.clientWidth <= 0 || contenedor.clientHeight <= 0) {
         return
       }
       detenerOrbita()
       map.fitBounds(
         calcularLimites([[origen.lng, origen.lat], [destino.lng, destino.lat], ...extra]),
-        { padding: obtenerPaddingVista(), duration: 1100, pitch: 0, bearing: 0, maxZoom: 15 }
+        {
+          padding: obtenerPaddingVista(contenedor, esTactilOCompactoRef.current),
+          duration: 1100,
+          pitch: 0,
+          bearing: 0,
+          maxZoom: 15,
+        }
       )
     }
     ajustarVista([])
@@ -828,7 +975,13 @@ export default function MapaOperativo() {
         }
         setRutaIngenio({ clave: finca.id, ...resultado })
         const map = mapRef.current
-        if (map) {
+        const contenedor = contenedorRef.current
+        if (
+          map &&
+          contenedor &&
+          contenedor.clientWidth > 0 &&
+          contenedor.clientHeight > 0
+        ) {
           detenerOrbita()
           map.fitBounds(
             calcularLimites([
@@ -836,7 +989,13 @@ export default function MapaOperativo() {
               [INGENIO_SAN_NICOLAS.lng, INGENIO_SAN_NICOLAS.lat],
               ...resultado.geometry.coordinates,
             ]),
-            { padding: obtenerPaddingVista(), duration: 1100, pitch: 0, bearing: 0, maxZoom: 15 }
+            {
+              padding: obtenerPaddingVista(contenedor, esTactilOCompactoRef.current),
+              duration: 1100,
+              pitch: 0,
+              bearing: 0,
+              maxZoom: 15,
+            }
           )
         }
       })
@@ -851,7 +1010,7 @@ export default function MapaOperativo() {
       return
     }
     const visibilidad = anillosVisibles ? 'visible' : 'none'
-    if (map.isStyleLoaded()) {
+    if (cargadoRef.current && map.isStyleLoaded()) {
       try {
         ;['anillos-relleno', 'anillos-linea'].forEach((id) => {
           if (map.getLayer(id)) {
@@ -875,10 +1034,11 @@ export default function MapaOperativo() {
       rutaIngenio: lineaIngenio,
     }
     const map = mapRef.current
-    if (!map || !map.isStyleLoaded()) {
+    if (!mapaListo || !cargadoRef.current || !map || !map.isStyleLoaded()) {
       return
     }
     try {
+      registrarCapasGeo(map, datosRef.current, anillosVisiblesRef.current)
       ;[
         ['ruta', lineaReferencia],
         ['ruta-gps', lineaGps],
@@ -903,7 +1063,7 @@ export default function MapaOperativo() {
     let pasoActual = -1
     const animar = (ahora) => {
       const map = mapRef.current
-      if (map && map.isStyleLoaded() && map.getLayer('ruta')) {
+      if (map && cargadoRef.current && map.isStyleLoaded() && map.getLayer('ruta')) {
         const paso = Math.floor((ahora / 60) % SECUENCIA_TRAZO.length)
         if (paso !== pasoActual) {
           pasoActual = paso
@@ -953,7 +1113,8 @@ export default function MapaOperativo() {
 
   const alternarOrbita = () => {
     const map = mapRef.current
-    if (!map) {
+    const contenedor = contenedorRef.current
+    if (!map || !contenedor || contenedor.clientWidth <= 0 || contenedor.clientHeight <= 0) {
       return
     }
     if (orbitaRef.current.activa) {
@@ -975,7 +1136,8 @@ export default function MapaOperativo() {
 
   const alternar3d = () => {
     const map = mapRef.current
-    if (!map) {
+    const contenedor = contenedorRef.current
+    if (!map || !contenedor || contenedor.clientWidth <= 0 || contenedor.clientHeight <= 0) {
       return
     }
     map.easeTo({ pitch: map.getPitch() > 1 ? 0 : VUELO_FINCA.pitch, duration: 900 })
@@ -983,13 +1145,14 @@ export default function MapaOperativo() {
 
   const centrarEnTaller = () => {
     const map = mapRef.current
-    if (!map) {
+    const contenedor = contenedorRef.current
+    if (!map || !contenedor || contenedor.clientWidth <= 0 || contenedor.clientHeight <= 0) {
       return
     }
     detenerOrbita()
     map.flyTo({
       center: [TALLER.lng, TALLER.lat],
-      zoom: 10,
+      zoom: esTactilOCompactoRef.current ? 9.2 : 10,
       pitch: 0,
       bearing: 0,
       speed: VUELO_FINCA.speed,
@@ -1006,24 +1169,27 @@ export default function MapaOperativo() {
     detenerOrbita()
   }
 
-  const manejarSeleccionFinca = (finca) => {
-    if (!medicion.activa) {
-      seleccionarFinca(finca)
-      return
-    }
-    if (!medicion.origenId) {
-      setMedicion({ activa: true, origenId: finca.id, destinoId: null })
-      seleccionarFinca(finca)
-      return
-    }
-    if (finca.id !== medicion.origenId) {
-      setMedicion((previo) => ({ ...previo, destinoId: finca.id }))
-    }
-  }
+  const manejarSeleccionFinca = useCallback(
+    (finca) => {
+      if (!medicion.activa) {
+        seleccionarFinca(finca)
+        return
+      }
+      if (!medicion.origenId) {
+        setMedicion({ activa: true, origenId: finca.id, destinoId: null })
+        seleccionarFinca(finca)
+        return
+      }
+      if (finca.id !== medicion.origenId) {
+        setMedicion((previo) => ({ ...previo, destinoId: finca.id }))
+      }
+    },
+    [medicion.activa, medicion.origenId, seleccionarFinca]
+  )
 
   useEffect(() => {
     manejarSeleccionRef.current = manejarSeleccionFinca
-  })
+  }, [manejarSeleccionFinca])
 
   const iniciarMedicion = (origenId) => {
     detenerOrbita()
@@ -1060,7 +1226,14 @@ export default function MapaOperativo() {
         setUbicando(false)
         setUbicacion(nueva)
         const map = mapRef.current
-        if (map && !prioridadRef.current.seleccionId) {
+        const contenedor = contenedorRef.current
+        if (
+          map &&
+          contenedor &&
+          contenedor.clientWidth > 0 &&
+          contenedor.clientHeight > 0 &&
+          !prioridadRef.current.seleccionId
+        ) {
           detenerOrbita()
           map.easeTo({ center: [nueva.lng, nueva.lat], zoom: Math.max(map.getZoom(), 12) })
         }
@@ -1090,7 +1263,14 @@ export default function MapaOperativo() {
 
   const alternarUbicacion = () => {
     const map = mapRef.current
-    if (ubicacion && map) {
+    const contenedor = contenedorRef.current
+    if (
+      ubicacion &&
+      map &&
+      contenedor &&
+      contenedor.clientWidth > 0 &&
+      contenedor.clientHeight > 0
+    ) {
       detenerOrbita()
       map.flyTo({
         center: [ubicacion.lng, ubicacion.lat],
@@ -1179,443 +1359,598 @@ export default function MapaOperativo() {
     ? formatearTiempo(estimarTiempoMinutos(fincaSeleccionada.distanciaTallerKm))
     : ''
 
+  const mostrarAvisos = (medicion.activa && !midiendoEntreFincas) || Boolean(errorUbicacion)
+
+  const renderizarBuscadorYFiltros = (idPrefijo) => (
+    <div className="space-y-2.5">
+      <div className="relative">
+        <label htmlFor={`${idPrefijo}-buscador`} className="sr-only">
+          Buscar finca por nombre
+        </label>
+        <Search
+          className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-asr-gris-claro"
+          aria-hidden="true"
+        />
+        <input
+          id={`${idPrefijo}-buscador`}
+          type="search"
+          value={busqueda}
+          onChange={(e) => setBusqueda(e.target.value)}
+          placeholder="Buscar finca por nombre..."
+          className="w-full rounded-xl border border-[#E2E8F0] bg-white py-2 pr-3 pl-9 text-sm text-slate-800 placeholder:text-asr-gris-claro focus:border-asr-verde focus:ring-2 focus:ring-asr-verde/20 focus:outline-none"
+        />
+      </div>
+
+      <div className="flex items-center gap-2">
+        <label htmlFor={`${idPrefijo}-zona`} className="sr-only">
+          Zona
+        </label>
+        <select
+          id={`${idPrefijo}-zona`}
+          value={zona}
+          onChange={(e) => setZona(e.target.value)}
+          className="min-w-0 flex-1 rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-sm text-slate-800 focus:border-asr-verde focus:ring-2 focus:ring-asr-verde/20 focus:outline-none"
+        >
+          {ZONAS_FILTRO.map((opcion) => (
+            <option key={opcion} value={opcion}>
+              {opcion === 'Todas' ? 'Zona: Todas' : opcion}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          aria-pressed={soloAproximadas}
+          onClick={() => setSoloAproximadas((previo) => !previo)}
+          className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+            soloAproximadas
+              ? 'border-[#e5c700] bg-asr-amarillo text-slate-900'
+              : 'border-asr-verde/30 bg-white text-asr-gris hover:border-asr-verde/60 hover:text-asr-marino'
+          }`}
+        >
+          <span
+            className={`h-2 w-2 rounded-full ${
+              soloAproximadas ? 'bg-slate-900' : 'bg-asr-amarillo'
+            }`}
+          />
+          Aproximadas
+        </button>
+      </div>
+    </div>
+  )
+
   return (
-    <section className="relative flex flex-col gap-3 lg:block lg:h-[calc(100vh-92px)] lg:min-h-[580px]">
-      <div className="relative h-[calc(100vh-92px)] min-h-[580px] w-full overflow-hidden rounded-2xl border border-[#E2E8F0] shadow-[0_14px_38px_-16px_rgba(0,58,112,0.3)] lg:absolute lg:inset-0 lg:h-full">
+    <section
+      className={
+        esTactilOCompacto
+          ? 'flex w-full flex-col gap-3'
+          : 'relative h-[calc(100vh-92px)] min-h-[580px] w-full'
+      }
+    >
+      {esTactilOCompacto && (
+        <div key="filtros-compactos" className="asr-card rounded-2xl p-3 sm:p-3.5">
+          {renderizarBuscadorYFiltros('movil')}
+        </div>
+      )}
+
+      <div
+        key="mapa-operativo-lienzo"
+        className={
+          esTactilOCompacto
+            ? 'relative h-[340px] w-full overflow-hidden rounded-2xl border border-[#E2E8F0] bg-slate-200 shadow-[0_10px_28px_-14px_rgba(0,58,112,0.28)] sm:h-[400px]'
+            : 'absolute inset-0 h-full w-full overflow-hidden rounded-2xl border border-[#E2E8F0] bg-slate-200 shadow-[0_14px_38px_-16px_rgba(0,58,112,0.3)]'
+        }
+      >
         <div ref={contenedorRef} className="absolute inset-0 h-full w-full" />
 
-        <div className="absolute top-3 right-3 left-3 z-10 flex gap-2 overflow-x-auto pb-1 lg:top-4 lg:right-4 lg:left-auto lg:flex-col lg:items-end lg:overflow-visible lg:pb-0">
-          <BotonControl
-            activo={modo3d}
-            onClick={alternar3d}
-            icono={Box}
-            titulo="Alternar vista 3D / 2D"
-          >
-            {modo3d ? '3D' : '2D'}
-          </BotonControl>
-          <BotonControl
-            activo={orbitando}
-            onClick={alternarOrbita}
-            icono={Orbit}
-            titulo="Rotación suave alrededor de la finca"
-          >
-            Órbita 360°
-          </BotonControl>
-          <BotonControl
-            activo={anillosVisibles}
-            onClick={() => setAnillosVisibles((previo) => !previo)}
-            icono={Route}
-            titulo="Anillos de 10 a 50 km desde el Taller"
-          >
-            Anillos KM
-          </BotonControl>
-          <div className="flex shrink-0 items-center gap-1.5">
+        {esTactilOCompacto ? (
+          <div className="absolute top-2.5 right-2.5 z-10 flex max-w-[224px] flex-wrap justify-end gap-1">
             <BotonControl
+              compacto
+              activo={modo3d}
+              onClick={alternar3d}
+              icono={Box}
+              titulo="Alternar vista 3D / 2D"
+            >
+              {modo3d ? '3D' : '2D'}
+            </BotonControl>
+            <BotonControl
+              compacto
+              activo={orbitando}
+              onClick={alternarOrbita}
+              icono={Orbit}
+              titulo="Rotación suave alrededor de la finca"
+            >
+              360°
+            </BotonControl>
+            <BotonControl
+              compacto
+              activo={anillosVisibles}
+              onClick={() => setAnillosVisibles((previo) => !previo)}
+              icono={Route}
+              titulo="Anillos de 10 a 50 km desde el Taller"
+            >
+              KM
+            </BotonControl>
+            <BotonControl
+              compacto
               activo={Boolean(ubicacion)}
               onClick={alternarUbicacion}
               icono={ubicando ? Loader2 : LocateFixed}
+              girando={ubicando}
               titulo="Mostrar mi ubicación en el mapa"
             >
-              {ubicando ? 'Ubicando...' : 'Mi ubicación'}
+              GPS
             </BotonControl>
             {ubicacion && (
               <>
                 <BotonIcono
+                  compacto
                   onClick={solicitarUbicacion}
                   icono={RefreshCw}
                   titulo="Actualizar mi ubicación"
                 />
-                <BotonIcono onClick={quitarUbicacion} icono={X} titulo="Quitar mi ubicación" />
+                <BotonIcono
+                  compacto
+                  onClick={quitarUbicacion}
+                  icono={X}
+                  titulo="Quitar mi ubicación"
+                />
               </>
             )}
+            <BotonControl
+              compacto
+              activo={medicion.activa}
+              onClick={alternarMedicion}
+              icono={Ruler}
+              titulo="Medir distancia y ruta entre dos fincas"
+            >
+              Medir
+            </BotonControl>
+            <BotonControl
+              compacto
+              activo={false}
+              onClick={centrarEnTaller}
+              icono={Crosshair}
+              titulo="Volver a la vista general del Taller"
+            >
+              Taller
+            </BotonControl>
           </div>
-          <BotonControl
-            activo={medicion.activa}
-            onClick={alternarMedicion}
-            icono={Ruler}
-            titulo="Medir distancia y ruta entre dos fincas"
-          >
-            Entre fincas
-          </BotonControl>
-          <BotonControl
-            activo={false}
-            onClick={centrarEnTaller}
-            icono={Crosshair}
-            titulo="Volver a la vista general del Taller"
-          >
-            Centrar Taller
-          </BotonControl>
-        </div>
-
-        {(medicion.activa && !midiendoEntreFincas) || errorUbicacion ? (
-          <div className="absolute top-[3.6rem] right-3 left-3 z-20 flex flex-col gap-2 lg:top-4 lg:right-auto lg:left-[22.5rem] lg:w-[26rem]">
-            {medicion.activa && !midiendoEntreFincas && (
-              <div
-                role="status"
-                className="flex items-center justify-between gap-2 rounded-xl border border-[#e5c700] bg-asr-amarillo px-3 py-2 text-xs font-semibold text-slate-900 shadow-md"
+        ) : (
+          <div className="absolute top-4 right-4 z-10 flex flex-col items-end gap-2">
+            <BotonControl
+              activo={modo3d}
+              onClick={alternar3d}
+              icono={Box}
+              titulo="Alternar vista 3D / 2D"
+            >
+              {modo3d ? '3D' : '2D'}
+            </BotonControl>
+            <BotonControl
+              activo={orbitando}
+              onClick={alternarOrbita}
+              icono={Orbit}
+              titulo="Rotación suave alrededor de la finca"
+            >
+              Órbita 360°
+            </BotonControl>
+            <BotonControl
+              activo={anillosVisibles}
+              onClick={() => setAnillosVisibles((previo) => !previo)}
+              icono={Route}
+              titulo="Anillos de 10 a 50 km desde el Taller"
+            >
+              Anillos KM
+            </BotonControl>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <BotonControl
+                activo={Boolean(ubicacion)}
+                onClick={alternarUbicacion}
+                icono={ubicando ? Loader2 : LocateFixed}
+                girando={ubicando}
+                titulo="Mostrar mi ubicación en el mapa"
               >
-                <span className="flex items-center gap-1.5">
-                  <Ruler className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  {fincaOrigenMedicion
-                    ? 'Selecciona la finca destino en el mapa o listado'
-                    : 'Selecciona la finca origen en el mapa o listado'}
-                </span>
-                <button
-                  type="button"
-                  onClick={cerrarMedicion}
-                  aria-label="Cancelar medición"
-                  className="shrink-0 rounded-lg p-1 hover:bg-black/10"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            )}
-            {errorUbicacion && (
-              <div
-                role="alert"
-                className="flex items-center justify-between gap-2 rounded-xl border border-asr-naranja/50 bg-white px-3 py-2 text-xs font-semibold text-[#a8501f] shadow-md"
-              >
-                <span>{errorUbicacion}</span>
-                <button
-                  type="button"
-                  onClick={() => setErrorUbicacion('')}
-                  aria-label="Cerrar aviso"
-                  className="shrink-0 rounded-lg p-1 hover:bg-asr-naranja/10"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            )}
-          </div>
-        ) : null}
-
-        {midiendoEntreFincas ? (
-          <div className="glass-strong absolute right-14 bottom-3 left-3 z-10 max-h-[42vh] overflow-y-auto rounded-2xl p-3.5 lg:right-auto lg:bottom-4 lg:left-[22.5rem] lg:w-[24rem]">
-            <span className="text-[11px] font-semibold tracking-wider text-asr-verde uppercase">
-              Medición entre fincas
-            </span>
-            <div className="mt-1 flex items-center gap-2 text-sm font-bold text-asr-marino">
-              <span className="min-w-0 truncate">{fincaOrigenMedicion.nombre}</span>
-              <ArrowRight className="h-4 w-4 shrink-0 text-asr-verde" aria-hidden="true" />
-              <span className="min-w-0 truncate">{fincaDestinoMedicion.nombre}</span>
+                {ubicando ? 'Ubicando...' : 'Mi ubicación'}
+              </BotonControl>
+              {ubicacion && (
+                <>
+                  <BotonIcono
+                    onClick={solicitarUbicacion}
+                    icono={RefreshCw}
+                    titulo="Actualizar mi ubicación"
+                  />
+                  <BotonIcono
+                    onClick={quitarUbicacion}
+                    icono={X}
+                    titulo="Quitar mi ubicación"
+                  />
+                </>
+              )}
             </div>
+            <BotonControl
+              activo={medicion.activa}
+              onClick={alternarMedicion}
+              icono={Ruler}
+              titulo="Medir distancia y ruta entre dos fincas"
+            >
+              Entre fincas
+            </BotonControl>
+            <BotonControl
+              activo={false}
+              onClick={centrarEnTaller}
+              icono={Crosshair}
+              titulo="Volver a la vista general del Taller"
+            >
+              Centrar Taller
+            </BotonControl>
+          </div>
+        )}
+      </div>
 
-            {calculandoMedicion ? (
-              <p className="mt-3 flex items-center gap-2 rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5 text-xs font-medium text-asr-gris">
-                <Loader2 className="h-4 w-4 animate-spin text-asr-verde" aria-hidden="true" />
-                Calculando ruta sugerida...
-              </p>
-            ) : (
-              <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
-                <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5">
-                  <p className="flex items-center gap-1 font-medium text-asr-gris">
-                    <Route className="h-3 w-3 text-asr-verde" aria-hidden="true" />
-                    Distancia sugerida
-                  </p>
-                  <p className="mt-0.5 font-semibold text-asr-marino">
-                    {medicionActual.distanciaKm} km
-                  </p>
-                </div>
-                <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5">
-                  <p className="flex items-center gap-1 font-medium text-asr-gris">
-                    <Clock className="h-3 w-3 text-asr-verde" aria-hidden="true" />
-                    Tiempo aprox.
-                  </p>
-                  <p className="mt-0.5 font-semibold text-asr-marino">
-                    {formatearTiempo(medicionActual.duracionMin)}
-                  </p>
-                </div>
-                <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5">
-                  <p className="font-medium text-asr-gris">Tipo</p>
-                  <p
-                    className={`mt-0.5 inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
-                      medicionActual.esCarretera
-                        ? 'border-asr-verde/30 bg-asr-verde/10 text-asr-verde'
-                        : 'border-[#e5c700] bg-asr-amarillo text-slate-900'
-                    }`}
-                  >
-                    {medicionActual.esCarretera ? 'Por carretera' : 'Línea directa'}
-                  </p>
-                </div>
-              </div>
-            )}
-
-            <div className="mt-3 flex flex-col gap-2">
-              <a
-                href={`https://www.google.com/maps/dir/?api=1&origin=${fincaOrigenMedicion.lat},${fincaOrigenMedicion.lng}&destination=${fincaDestinoMedicion.lat},${fincaDestinoMedicion.lng}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-asr-verde px-3.5 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-[#00733d]"
-              >
-                <Navigation className="h-4 w-4" aria-hidden="true" />
-                Ver ruta en Google Maps
-              </a>
+      {mostrarAvisos && (
+        <div
+          key="avisos-operativos"
+          className={
+            esTactilOCompacto
+              ? 'flex flex-col gap-2'
+              : 'absolute top-4 left-[22.5rem] z-20 flex w-[26rem] flex-col gap-2'
+          }
+        >
+          {medicion.activa && !midiendoEntreFincas && (
+            <div
+              role="status"
+              className="flex items-center justify-between gap-2 rounded-xl border border-[#e5c700] bg-asr-amarillo px-3 py-2 text-xs font-semibold text-slate-900 shadow-sm"
+            >
+              <span className="flex items-center gap-1.5">
+                <Ruler className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {fincaOrigenMedicion
+                  ? 'Selecciona la finca destino en el mapa o listado'
+                  : 'Selecciona la finca origen en el mapa o listado'}
+              </span>
               <button
                 type="button"
                 onClick={cerrarMedicion}
-                className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#E2E8F0] bg-white px-3.5 py-2 text-sm font-semibold text-asr-gris transition-colors hover:bg-slate-50 hover:text-asr-marino"
+                aria-label="Cancelar medición"
+                className="shrink-0 rounded-lg p-1 hover:bg-black/10"
               >
-                <X className="h-4 w-4" aria-hidden="true" />
-                Cerrar medición
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+          {errorUbicacion && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-2 rounded-xl border border-asr-naranja/50 bg-white px-3 py-2 text-xs font-semibold text-[#a8501f] shadow-sm"
+            >
+              <span>{errorUbicacion}</span>
+              <button
+                type="button"
+                onClick={() => setErrorUbicacion('')}
+                aria-label="Cerrar aviso"
+                className="shrink-0 rounded-lg p-1 hover:bg-asr-naranja/10"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {midiendoEntreFincas ? (
+        <div
+          key="tarjeta-detalle"
+          className={
+            esTactilOCompacto
+              ? 'asr-card rounded-2xl p-3.5 sm:p-4'
+              : 'glass-strong absolute bottom-4 left-[22.5rem] z-10 max-h-[calc(100%-2rem)] w-[24rem] overflow-y-auto rounded-2xl p-3.5'
+          }
+        >
+          <span className="text-[11px] font-semibold tracking-wider text-asr-verde uppercase">
+            Medición entre fincas
+          </span>
+          <div className="mt-1 flex items-center gap-2 text-sm font-bold text-asr-marino">
+            <span className="min-w-0 truncate">{fincaOrigenMedicion.nombre}</span>
+            <ArrowRight className="h-4 w-4 shrink-0 text-asr-verde" aria-hidden="true" />
+            <span className="min-w-0 truncate">{fincaDestinoMedicion.nombre}</span>
+          </div>
+
+          {calculandoMedicion ? (
+            <p className="mt-3 flex items-center gap-2 rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5 text-xs font-medium text-asr-gris">
+              <Loader2 className="h-4 w-4 animate-spin text-asr-verde" aria-hidden="true" />
+              Calculando ruta sugerida...
+            </p>
+          ) : (
+            <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
+              <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5">
+                <p className="flex items-center gap-1 font-medium text-asr-gris">
+                  <Route className="h-3 w-3 text-asr-verde" aria-hidden="true" />
+                  Distancia sugerida
+                </p>
+                <p className="mt-0.5 font-semibold text-asr-marino">
+                  {medicionActual.distanciaKm} km
+                </p>
+              </div>
+              <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5">
+                <p className="flex items-center gap-1 font-medium text-asr-gris">
+                  <Clock className="h-3 w-3 text-asr-verde" aria-hidden="true" />
+                  Tiempo aprox.
+                </p>
+                <p className="mt-0.5 font-semibold text-asr-marino">
+                  {formatearTiempo(medicionActual.duracionMin)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5">
+                <p className="font-medium text-asr-gris">Tipo</p>
+                <p
+                  className={`mt-0.5 inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                    medicionActual.esCarretera
+                      ? 'border-asr-verde/30 bg-asr-verde/10 text-asr-verde'
+                      : 'border-[#e5c700] bg-asr-amarillo text-slate-900'
+                  }`}
+                >
+                  {medicionActual.esCarretera ? 'Por carretera' : 'Línea directa'}
+                </p>
+              </div>
+            </div>
+          )}
+
+          <div className="mt-3 flex flex-col gap-2">
+            <a
+              href={`https://www.google.com/maps/dir/?api=1&origin=${fincaOrigenMedicion.lat},${fincaOrigenMedicion.lng}&destination=${fincaDestinoMedicion.lat},${fincaDestinoMedicion.lng}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-asr-verde px-3.5 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-[#00733d]"
+            >
+              <Navigation className="h-4 w-4" aria-hidden="true" />
+              Ver ruta en Google Maps
+            </a>
+            <button
+              type="button"
+              onClick={cerrarMedicion}
+              className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#E2E8F0] bg-white px-3.5 py-2 text-sm font-semibold text-asr-gris transition-colors hover:bg-slate-50 hover:text-asr-marino"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+              Cerrar medición
+            </button>
+          </div>
+        </div>
+      ) : fincaSeleccionada ? (
+        <div
+          key="tarjeta-detalle"
+          className={
+            esTactilOCompacto
+              ? 'asr-card rounded-2xl p-3.5 sm:p-4'
+              : 'glass-strong absolute bottom-4 left-[22.5rem] z-10 max-h-[calc(100%-2rem)] w-[24rem] overflow-y-auto rounded-2xl p-3.5'
+          }
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <span className="text-[11px] font-semibold tracking-wider text-asr-verde uppercase">
+                Ficha de ubicación
+              </span>
+              <h2 className="truncate text-lg font-bold text-asr-marino">
+                {fincaSeleccionada.nombre}
+              </h2>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <span
+                className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${claseEstatus(fincaSeleccionada)}`}
+              >
+                {etiquetaEstatus(fincaSeleccionada)}
+              </span>
+              <button
+                type="button"
+                onClick={cerrarFicha}
+                aria-label="Cerrar ficha"
+                className="rounded-lg p-1 text-asr-gris-claro transition-colors hover:bg-slate-100 hover:text-asr-gris"
+              >
+                <X className="h-4 w-4" />
               </button>
             </div>
           </div>
-        ) : fincaSeleccionada ? (
-          <div className="glass-strong absolute right-14 bottom-3 left-3 z-10 max-h-[42vh] overflow-y-auto rounded-2xl p-3.5 lg:right-auto lg:bottom-4 lg:left-[22.5rem] lg:w-[24rem]">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <span className="text-[11px] font-semibold tracking-wider text-asr-verde uppercase">
-                  Ficha de ubicación
-                </span>
-                <h2 className="truncate text-lg font-bold text-asr-marino">
-                  {fincaSeleccionada.nombre}
-                </h2>
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <span
-                  className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${claseEstatus(fincaSeleccionada)}`}
-                >
-                  {etiquetaEstatus(fincaSeleccionada)}
-                </span>
-                <button
-                  type="button"
-                  onClick={cerrarFicha}
-                  aria-label="Cerrar ficha"
-                  className="rounded-lg p-1 text-asr-gris-claro transition-colors hover:bg-slate-100 hover:text-asr-gris"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
+
+          <dl className="mt-3 grid grid-cols-3 gap-2 text-xs">
+            <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5">
+              <dt className="flex items-center gap-1 font-medium text-asr-gris">
+                <MapPin className="h-3 w-3 text-asr-verde" aria-hidden="true" />
+                Zona
+              </dt>
+              <dd className="mt-0.5 font-semibold text-asr-marino">
+                {fincaSeleccionada.zona}
+              </dd>
             </div>
+            <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5">
+              <dt className="flex items-center gap-1 font-medium text-asr-gris">
+                <Route className="h-3 w-3 text-asr-verde" aria-hidden="true" />
+                Distancia
+              </dt>
+              <dd className="mt-0.5 font-semibold text-asr-marino">
+                {fincaSeleccionada.distanciaTallerKm} km
+              </dd>
+            </div>
+            <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5">
+              <dt className="flex items-center gap-1 font-medium text-asr-gris">
+                <Clock className="h-3 w-3 text-asr-verde" aria-hidden="true" />
+                Tiempo aprox.
+              </dt>
+              <dd className="mt-0.5 font-semibold text-asr-marino">{tiempoEstimado}</dd>
+            </div>
+          </dl>
 
-            <dl className="mt-3 grid grid-cols-3 gap-2 text-xs">
-              <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5">
-                <dt className="flex items-center gap-1 font-medium text-asr-gris">
-                  <MapPin className="h-3 w-3 text-asr-verde" aria-hidden="true" />
-                  Zona
-                </dt>
-                <dd className="mt-0.5 font-semibold text-asr-marino">
-                  {fincaSeleccionada.zona}
-                </dd>
-              </div>
-              <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5">
-                <dt className="flex items-center gap-1 font-medium text-asr-gris">
-                  <Route className="h-3 w-3 text-asr-verde" aria-hidden="true" />
-                  Distancia
-                </dt>
-                <dd className="mt-0.5 font-semibold text-asr-marino">
-                  {fincaSeleccionada.distanciaTallerKm} km
-                </dd>
-              </div>
-              <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/90 p-2.5">
-                <dt className="flex items-center gap-1 font-medium text-asr-gris">
-                  <Clock className="h-3 w-3 text-asr-verde" aria-hidden="true" />
-                  Tiempo aprox.
-                </dt>
-                <dd className="mt-0.5 font-semibold text-asr-marino">{tiempoEstimado}</dd>
-              </div>
-            </dl>
+          {ubicacion && (
+            <div className="mt-2 rounded-xl border border-asr-verde/40 bg-asr-verde/10 p-2.5 text-xs">
+              {calculandoRutaGps ? (
+                <p className="flex items-center gap-1.5 font-semibold text-asr-verde">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  Calculando ruta desde tu ubicación...
+                </p>
+              ) : (
+                <p className="flex flex-wrap items-center gap-x-1.5 font-bold text-asr-verde">
+                  <LocateFixed className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  Desde tu ubicación: {rutaGpsActual.distanciaKm} km · ~
+                  {formatearTiempo(rutaGpsActual.duracionMin)} (ruta sugerida)
+                  {!rutaGpsActual.esCarretera && (
+                    <span className="rounded-full border border-[#e5c700] bg-asr-amarillo px-2 py-0.5 text-[10px] font-semibold text-slate-900">
+                      Línea directa
+                    </span>
+                  )}
+                </p>
+              )}
+              <p className="mt-1 text-[11px] text-asr-gris">
+                Referencia visual · Usa Google Maps para navegación precisa
+              </p>
+            </div>
+          )}
 
-            {ubicacion && (
-              <div className="mt-2 rounded-xl border border-asr-verde/40 bg-asr-verde/10 p-2.5 text-xs">
-                {calculandoRutaGps ? (
-                  <p className="flex items-center gap-1.5 font-semibold text-asr-verde">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                    Calculando ruta desde tu ubicación...
-                  </p>
-                ) : (
-                  <p className="flex flex-wrap items-center gap-x-1.5 font-bold text-asr-verde">
-                    <LocateFixed className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    Desde tu ubicación: {rutaGpsActual.distanciaKm} km · ~
-                    {formatearTiempo(rutaGpsActual.duracionMin)} (ruta sugerida)
-                    {!rutaGpsActual.esCarretera && (
+          {(calculandoRutaIngenio || rutaIngenioActual) && (
+            <div className="mt-2 rounded-xl border border-[#e5c700] bg-asr-amarillo/25 p-2.5 text-xs">
+              {calculandoRutaIngenio ? (
+                <p className="flex items-center gap-1.5 font-semibold text-asr-marino">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  Calculando ruta al Ingenio San Nicolás...
+                </p>
+              ) : (
+                <>
+                  <p className="flex flex-wrap items-center gap-x-1.5 font-bold text-asr-marino">
+                    <Route className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    Al Ingenio San Nicolás: {rutaIngenioActual.distanciaKm} km · ~
+                    {formatearTiempo(rutaIngenioActual.duracionMin)}
+                    {!rutaIngenioActual.esCarretera && (
                       <span className="rounded-full border border-[#e5c700] bg-asr-amarillo px-2 py-0.5 text-[10px] font-semibold text-slate-900">
                         Línea directa
                       </span>
                     )}
                   </p>
-                )}
-                <p className="mt-1 text-[11px] text-asr-gris">
-                  Referencia visual · Usa Google Maps para navegación precisa
-                </p>
-              </div>
-            )}
-
-            {(calculandoRutaIngenio || rutaIngenioActual) && (
-              <div className="mt-2 rounded-xl border border-[#e5c700] bg-asr-amarillo/25 p-2.5 text-xs">
-                {calculandoRutaIngenio ? (
-                  <p className="flex items-center gap-1.5 font-semibold text-asr-marino">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                    Calculando ruta al Ingenio San Nicolás...
-                  </p>
-                ) : (
-                  <>
-                    <p className="flex flex-wrap items-center gap-x-1.5 font-bold text-asr-marino">
-                      <Route className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      Al Ingenio San Nicolás: {rutaIngenioActual.distanciaKm} km · ~
-                      {formatearTiempo(rutaIngenioActual.duracionMin)}
-                      {!rutaIngenioActual.esCarretera && (
-                        <span className="rounded-full border border-[#e5c700] bg-asr-amarillo px-2 py-0.5 text-[10px] font-semibold text-slate-900">
-                          Línea directa
-                        </span>
-                      )}
-                    </p>
-                    <a
-                      href={construirUrlRutaGoogle(fincaSeleccionada, INGENIO_SAN_NICOLAS)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="mt-2 inline-flex items-center gap-1.5 font-semibold text-asr-marino underline"
-                    >
-                      <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
-                      Abrir ruta completa en Google Maps
-                    </a>
-                  </>
-                )}
-              </div>
-            )}
-
-            <div className="mt-3 flex flex-col gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setMedicion(MEDICION_INICIAL)
-                  setRutaIngenioId(fincaSeleccionada.id)
-                  if (rutaIngenioActual && mapRef.current) {
-                    detenerOrbita()
-                    mapRef.current.fitBounds(
-                      calcularLimites([
-                        [fincaSeleccionada.lng, fincaSeleccionada.lat],
-                        [INGENIO_SAN_NICOLAS.lng, INGENIO_SAN_NICOLAS.lat],
-                        ...rutaIngenioActual.geometry.coordinates,
-                      ]),
-                      {
-                        padding: obtenerPaddingVista(),
-                        duration: 1100,
-                        pitch: 0,
-                        bearing: 0,
-                        maxZoom: 15,
-                      }
-                    )
-                  }
-                }}
-                className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#e5c700] bg-asr-marino px-3.5 py-2.5 text-sm font-semibold text-asr-amarillo shadow-xs transition-colors hover:bg-[#002a52]"
-              >
-                <Route className="h-4 w-4" aria-hidden="true" />
-                Ver ruta al Ingenio San Nicolás
-              </button>
-              <a
-                href={fincaSeleccionada.mapsUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-asr-verde px-3.5 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-[#00733d]"
-              >
-                <Navigation className="h-4 w-4" aria-hidden="true" />
-                Cómo llegar en Google Maps
-              </a>
-              <button
-                type="button"
-                onClick={() =>
-                  medicion.activa ? cerrarMedicion() : iniciarMedicion(fincaSeleccionada.id)
-                }
-                className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#e5c700] bg-asr-amarillo/30 px-3.5 py-2 text-sm font-semibold text-slate-900 transition-colors hover:bg-asr-amarillo/60"
-              >
-                <Ruler className="h-4 w-4" aria-hidden="true" />
-                {medicion.activa ? 'Cancelar medición' : 'Medir a otra finca'}
-              </button>
-              <button
-                type="button"
-                onClick={copiarEnlace}
-                className="inline-flex items-center justify-center gap-2 rounded-xl border border-asr-verde/35 bg-white px-3.5 py-2 text-sm font-semibold text-asr-verde transition-colors hover:bg-asr-verde/5"
-              >
-                {enlaceCopiado ? (
-                  <Check className="h-4 w-4 text-asr-verde" aria-hidden="true" />
-                ) : (
-                  <Link2 className="h-4 w-4" aria-hidden="true" />
-                )}
-                {enlaceCopiado ? 'Enlace copiado' : 'Copiar enlace directo'}
-              </button>
-              {!fincaSeleccionada.verificada && (
-                <button
-                  type="button"
-                  onClick={reportarPinExacto}
-                  disabled={reportando}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-asr-naranja/50 bg-asr-naranja/10 px-3.5 py-2 text-sm font-semibold text-[#a8501f] transition-colors hover:bg-asr-naranja/20 disabled:opacity-60"
-                >
-                  <Send className="h-4 w-4" aria-hidden="true" />
-                  {reportando ? 'Obteniendo ubicación...' : 'Reportar pin exacto (Supervisor)'}
-                </button>
-              )}
-              {errorReporte && (
-                <p className="rounded-lg bg-asr-naranja/10 px-3 py-2 text-xs font-medium text-[#a8501f]">
-                  {errorReporte}
-                </p>
+                  <a
+                    href={construirUrlRutaGoogle(fincaSeleccionada, INGENIO_SAN_NICOLAS)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mt-2 inline-flex items-center gap-1.5 font-semibold text-asr-marino underline"
+                  >
+                    <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
+                    Abrir ruta completa en Google Maps
+                  </a>
+                </>
               )}
             </div>
-          </div>
-        ) : (
-          <div className="glass absolute right-14 bottom-3 left-3 z-10 rounded-2xl px-4 py-2.5 text-xs text-asr-gris lg:right-auto lg:bottom-4 lg:left-[22.5rem] lg:w-auto">
-            Selecciona una finca en el mapa o en la lista para volar hasta ella.
-          </div>
-        )}
-      </div>
+          )}
 
-      <aside className="glass-strong z-10 flex flex-col overflow-hidden rounded-2xl lg:absolute lg:top-4 lg:bottom-4 lg:left-4 lg:w-80">
-        <div className="space-y-2.5 border-b border-[#E2E8F0] p-3.5">
-          <div className="relative">
-            <label htmlFor="buscador-fincas" className="sr-only">
-              Buscar finca por nombre
-            </label>
-            <Search
-              className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-asr-gris-claro"
-              aria-hidden="true"
-            />
-            <input
-              id="buscador-fincas"
-              type="search"
-              value={busqueda}
-              onChange={(e) => setBusqueda(e.target.value)}
-              placeholder="Buscar finca por nombre..."
-              className="w-full rounded-xl border border-[#E2E8F0] bg-white py-2 pr-3 pl-9 text-sm text-slate-800 placeholder:text-asr-gris-claro focus:border-asr-verde focus:ring-2 focus:ring-asr-verde/20 focus:outline-none"
-            />
-          </div>
-
-          <div className="flex items-center gap-2">
-            <label htmlFor="filtro-zona" className="sr-only">
-              Zona
-            </label>
-            <select
-              id="filtro-zona"
-              value={zona}
-              onChange={(e) => setZona(e.target.value)}
-              className="min-w-0 flex-1 rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-sm text-slate-800 focus:border-asr-verde focus:ring-2 focus:ring-asr-verde/20 focus:outline-none"
-            >
-              {ZONAS_FILTRO.map((opcion) => (
-                <option key={opcion} value={opcion}>
-                  {opcion === 'Todas' ? 'Zona: Todas' : opcion}
-                </option>
-              ))}
-            </select>
+          <div className="mt-3 flex flex-col gap-2">
             <button
               type="button"
-              aria-pressed={soloAproximadas}
-              onClick={() => setSoloAproximadas((previo) => !previo)}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
-                soloAproximadas
-                  ? 'border-[#e5c700] bg-asr-amarillo text-slate-900'
-                  : 'border-asr-verde/30 bg-white text-asr-gris hover:border-asr-verde/60 hover:text-asr-marino'
-              }`}
+              onClick={() => {
+                setMedicion(MEDICION_INICIAL)
+                setRutaIngenioId(fincaSeleccionada.id)
+                const map = mapRef.current
+                const contenedor = contenedorRef.current
+                if (
+                  rutaIngenioActual &&
+                  map &&
+                  contenedor &&
+                  contenedor.clientWidth > 0 &&
+                  contenedor.clientHeight > 0
+                ) {
+                  detenerOrbita()
+                  map.fitBounds(
+                    calcularLimites([
+                      [fincaSeleccionada.lng, fincaSeleccionada.lat],
+                      [INGENIO_SAN_NICOLAS.lng, INGENIO_SAN_NICOLAS.lat],
+                      ...rutaIngenioActual.geometry.coordinates,
+                    ]),
+                    {
+                      padding: obtenerPaddingVista(contenedor, esTactilOCompactoRef.current),
+                      duration: 1100,
+                      pitch: 0,
+                      bearing: 0,
+                      maxZoom: 15,
+                    }
+                  )
+                }
+              }}
+              className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#e5c700] bg-asr-marino px-3.5 py-2.5 text-sm font-semibold text-asr-amarillo shadow-xs transition-colors hover:bg-[#002a52]"
             >
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  soloAproximadas ? 'bg-slate-900' : 'bg-asr-amarillo'
-                }`}
-              />
-              Aproximadas
+              <Route className="h-4 w-4" aria-hidden="true" />
+              Ver ruta al Ingenio San Nicolás
             </button>
+            <a
+              href={fincaSeleccionada.mapsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-asr-verde px-3.5 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-[#00733d]"
+            >
+              <Navigation className="h-4 w-4" aria-hidden="true" />
+              Cómo llegar en Google Maps
+            </a>
+            <button
+              type="button"
+              onClick={() =>
+                medicion.activa ? cerrarMedicion() : iniciarMedicion(fincaSeleccionada.id)
+              }
+              className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#e5c700] bg-asr-amarillo/30 px-3.5 py-2 text-sm font-semibold text-slate-900 transition-colors hover:bg-asr-amarillo/60"
+            >
+              <Ruler className="h-4 w-4" aria-hidden="true" />
+              {medicion.activa ? 'Cancelar medición' : 'Medir a otra finca'}
+            </button>
+            <button
+              type="button"
+              onClick={copiarEnlace}
+              className="inline-flex items-center justify-center gap-2 rounded-xl border border-asr-verde/35 bg-white px-3.5 py-2 text-sm font-semibold text-asr-verde transition-colors hover:bg-asr-verde/5"
+            >
+              {enlaceCopiado ? (
+                <Check className="h-4 w-4 text-asr-verde" aria-hidden="true" />
+              ) : (
+                <Link2 className="h-4 w-4" aria-hidden="true" />
+              )}
+              {enlaceCopiado ? 'Enlace copiado' : 'Copiar enlace directo'}
+            </button>
+            {!fincaSeleccionada.verificada && (
+              <button
+                type="button"
+                onClick={reportarPinExacto}
+                disabled={reportando}
+                className="inline-flex items-center justify-center gap-2 rounded-xl border border-asr-naranja/50 bg-asr-naranja/10 px-3.5 py-2 text-sm font-semibold text-[#a8501f] transition-colors hover:bg-asr-naranja/20 disabled:opacity-60"
+              >
+                <Send className="h-4 w-4" aria-hidden="true" />
+                {reportando ? 'Obteniendo ubicación...' : 'Reportar pin exacto (Supervisor)'}
+              </button>
+            )}
+            {errorReporte && (
+              <p className="rounded-lg bg-asr-naranja/10 px-3 py-2 text-xs font-medium text-[#a8501f]">
+                {errorReporte}
+              </p>
+            )}
           </div>
         </div>
+      ) : (
+        <div
+          key="tarjeta-detalle"
+          className={
+            esTactilOCompacto
+              ? 'asr-card rounded-xl px-3.5 py-2.5 text-xs text-asr-gris sm:text-sm'
+              : 'glass absolute bottom-4 left-[22.5rem] z-10 rounded-2xl px-4 py-2.5 text-xs text-asr-gris'
+          }
+        >
+          {esTactilOCompacto
+            ? 'Selecciona una finca en el mapa o en el listado inferior para ver su ficha y rutas.'
+            : 'Selecciona una finca en el mapa o en la lista para volar hasta ella.'}
+        </div>
+      )}
 
-        <div className="flex items-center justify-between border-b border-[#E2E8F0]/70 px-4 py-2">
+      <aside
+        key="panel-listado"
+        className={
+          esTactilOCompacto
+            ? 'asr-card flex flex-col overflow-hidden rounded-2xl'
+            : 'glass-strong absolute top-4 bottom-4 left-4 z-10 flex w-80 flex-col overflow-hidden rounded-2xl'
+        }
+      >
+        {!esTactilOCompacto && (
+          <div className="border-b border-[#E2E8F0] p-3.5">
+            {renderizarBuscadorYFiltros('escritorio')}
+          </div>
+        )}
+
+        <div className="flex items-center justify-between border-b border-[#E2E8F0]/70 px-4 py-2.5">
           <h3 className="text-xs font-bold tracking-wider text-asr-marino uppercase">
             Ubicaciones ({fincasFiltradas.length} de {FINCAS.length})
           </h3>
@@ -1635,7 +1970,11 @@ export default function MapaOperativo() {
             No se encontraron fincas con los filtros actuales.
           </div>
         ) : (
-          <ul className="max-h-72 min-h-0 flex-1 divide-y divide-slate-200/60 overflow-y-auto lg:max-h-none">
+          <ul
+            className={`divide-y divide-slate-200/60 overflow-y-auto ${
+              esTactilOCompacto ? 'max-h-80' : 'min-h-0 flex-1'
+            }`}
+          >
             {fincasFiltradas.map((finca) => {
               const activa = fincaSeleccionada?.id === finca.id
               const estilo = obtenerEstiloMarcador(finca)
@@ -1654,7 +1993,7 @@ export default function MapaOperativo() {
                         ? 'bg-asr-verde/10'
                         : medicion.destinoId === finca.id
                           ? 'bg-asr-amarillo/25'
-                          : 'hover:bg-white/70'
+                          : 'hover:bg-slate-50'
                     }`}
                   >
                     <div className="flex min-w-0 items-center gap-2.5">

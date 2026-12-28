@@ -28,6 +28,11 @@ import {
 
 const URL_PHOTON = 'https://photon.komoot.io/api/'
 const BBOX_MEXICO = '-118.5,14.5,-86.5,32.8'
+const LOCALE_GESTOS_ES = {
+  'CooperativeGesturesHandler.MobileHelpText': 'Usa dos dedos para mover el mapa',
+  'CooperativeGesturesHandler.WindowsHelpText': 'Usa Ctrl + rueda para acercar el mapa',
+  'CooperativeGesturesHandler.MacHelpText': 'Usa ⌘ + rueda para acercar el mapa',
+}
 const RUTAS_VACIAS = { type: 'FeatureCollection', features: [] }
 const ALTO_ETIQUETA_PX = 20
 const SEPARACION_ETIQUETA_PX = 4
@@ -74,6 +79,25 @@ const rectangulosSeCruzan = (a, b) =>
   a.derecha > b.izquierda &&
   a.arriba < b.abajo &&
   a.abajo > b.arriba
+
+const calcularLimitesFincas = () => {
+  let minLng = Infinity
+  let minLat = Infinity
+  let maxLng = -Infinity
+  let maxLat = -Infinity
+  FINCAS.forEach(({ lng, lat }) => {
+    minLng = Math.min(minLng, lng)
+    minLat = Math.min(minLat, lat)
+    maxLng = Math.max(maxLng, lng)
+    maxLat = Math.max(maxLat, lat)
+  })
+  return [
+    [minLng, minLat],
+    [maxLng, maxLat],
+  ]
+}
+
+const LIMITES_FINCAS = calcularLimitesFincas()
 
 const CLASE_CAMPO =
   'w-full rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-sm text-slate-800 placeholder:text-asr-gris-claro focus:border-asr-verde focus:ring-2 focus:ring-asr-verde/20 focus:outline-none'
@@ -235,6 +259,8 @@ export default function FiltroCandidatos({ modoEmbebido = false }) {
   const colisionesRef = useRef({ frame: 0 })
   const reverseAbortRef = useRef(null)
   const copyTimerRef = useRef(0)
+  const cargadoRef = useRef(false)
+  const vistaInicialAjustadaRef = useRef(false)
 
   const calculo = useMemo(() => {
     if (!ubicacion) {
@@ -295,7 +321,8 @@ export default function FiltroCandidatos({ modoEmbebido = false }) {
       setErrorValidacion('')
       setCopiado(false)
       const map = mapRef.current
-      if (map) {
+      const contenedor = contenedorRef.current
+      if (map && contenedor && contenedor.clientWidth > 0 && contenedor.clientHeight > 0) {
         map.flyTo({
           center: [lng, lat],
           zoom: origen === 'mapa' ? Math.max(map.getZoom(), 9.5) : 11.5,
@@ -313,13 +340,17 @@ export default function FiltroCandidatos({ modoEmbebido = false }) {
 
   const resolverColisiones = useCallback(() => {
     const map = mapRef.current
-    if (!map) {
+    const contenedor = contenedorRef.current
+    if (!map || !contenedor || contenedor.clientWidth <= 0 || contenedor.clientHeight <= 0) {
       return
     }
     const { candidato, top3Ids } = prioridadRef.current
     const lienzo = map.getCanvas()
     const ancho = lienzo.clientWidth
     const alto = lienzo.clientHeight
+    if (ancho <= 0 || alto <= 0) {
+      return
+    }
 
     const entradas = []
     marcadoresFincasRef.current.forEach(({ elemento }, id) =>
@@ -416,25 +447,67 @@ export default function FiltroCandidatos({ modoEmbebido = false }) {
     const colisiones = colisionesRef.current
     const marcadoresFincas = marcadoresFincasRef.current
     const contenedor = contenedorRef.current
+    cargadoRef.current = false
+    vistaInicialAjustadaRef.current = false
+
     const map = crearMapa(contenedor, {
       centro: [tallerBase.lng, tallerBase.lat],
       zoom: 8.6,
+      cooperativeGestures: true,
+      locale: LOCALE_GESTOS_ES,
     })
     mapRef.current = map
 
-    const observador = new ResizeObserver(() => {
-      if (mapRef.current) {
-        mapRef.current.resize()
+    const ajustarVistaInicial = () => {
+      if (
+        !cargadoRef.current ||
+        vistaInicialAjustadaRef.current ||
+        prioridadRef.current.candidato ||
+        contenedor.clientWidth <= 0 ||
+        contenedor.clientHeight <= 0
+      ) {
+        return
       }
-    })
-    observador.observe(contenedor)
+      vistaInicialAjustadaRef.current = true
+      const pad = Math.min(
+        28,
+        Math.max(12, Math.floor(Math.min(contenedor.clientWidth, contenedor.clientHeight) * 0.14))
+      )
+      map.fitBounds(LIMITES_FINCAS, { padding: pad, duration: 0, maxZoom: 9.4 })
+    }
 
-    const alCargarEstilo = () => registrarRutas(map, rutasRef.current)
+    const sincronizarTamano = () => {
+      if (
+        mapRef.current &&
+        contenedorRef.current &&
+        contenedor.clientWidth > 0 &&
+        contenedor.clientHeight > 0
+      ) {
+        mapRef.current.resize()
+        ajustarVistaInicial()
+        programarColisiones()
+      }
+    }
+
+    const observador = new ResizeObserver(sincronizarTamano)
+    observador.observe(contenedor)
+    const timer100 = window.setTimeout(sincronizarTamano, 100)
+    const timer350 = window.setTimeout(sincronizarTamano, 350)
+
+    const alCargarEstilo = () => {
+      if (cargadoRef.current && map.isStyleLoaded()) {
+        registrarRutas(map, rutasRef.current)
+      }
+    }
     const alCargar = () => {
+      cargadoRef.current = true
       if (map.isStyleLoaded()) {
         registrarRutas(map, rutasRef.current)
       }
-      map.resize()
+      if (contenedor.clientWidth > 0 && contenedor.clientHeight > 0) {
+        map.resize()
+        ajustarVistaInicial()
+      }
       setMapaListo(true)
       programarColisiones()
     }
@@ -468,6 +541,8 @@ export default function FiltroCandidatos({ modoEmbebido = false }) {
     programarColisiones()
 
     return () => {
+      window.clearTimeout(timer100)
+      window.clearTimeout(timer350)
       observador.disconnect()
       map.off('style.load', alCargarEstilo)
       map.off('load', alCargar)
@@ -489,6 +564,7 @@ export default function FiltroCandidatos({ modoEmbebido = false }) {
       }
       map.remove()
       mapRef.current = null
+      cargadoRef.current = false
       setMapaListo(false)
     }
   }, [tallerBase.id, tallerBase.lat, tallerBase.lng, ubicarCandidato, programarColisiones])
@@ -947,8 +1023,8 @@ export default function FiltroCandidatos({ modoEmbebido = false }) {
             </p>
           )}
 
-          <div className="relative mt-3 overflow-hidden rounded-2xl border border-[#E2E8F0] shadow-[0_10px_28px_-14px_rgba(0,58,112,0.28)]">
-            <div ref={contenedorRef} className="h-80 w-full cursor-crosshair sm:h-96 lg:h-[26rem]" />
+          <div className="relative mt-3 h-[260px] w-full overflow-hidden rounded-2xl border border-[#E2E8F0] bg-slate-200 shadow-[0_10px_28px_-14px_rgba(0,58,112,0.28)] sm:h-[320px] lg:h-[380px]">
+            <div ref={contenedorRef} className="absolute inset-0 h-full w-full cursor-crosshair" />
           </div>
 
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-asr-gris">

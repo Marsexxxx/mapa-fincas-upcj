@@ -40,8 +40,11 @@ const crearEstiloSatelite = () => ({
   layers: [{ id: 'google-hibrido', type: 'raster', source: 'google-hibrido' }],
 })
 
-export function crearMapa(contenedor, { centro, zoom, pitch = 0, bearing = 0 }) {
-  const map = new MapaMapLibre({
+export function crearMapa(
+  contenedor,
+  { centro, zoom, pitch = 0, bearing = 0, cooperativeGestures = false, locale }
+) {
+  const opciones = {
     container: contenedor,
     style: crearEstiloSatelite(),
     center: centro,
@@ -49,8 +52,13 @@ export function crearMapa(contenedor, { centro, zoom, pitch = 0, bearing = 0 }) 
     pitch,
     bearing,
     maxPitch: 75,
+    cooperativeGestures,
     attributionControl: { compact: true },
-  })
+  }
+  if (locale) {
+    opciones.locale = locale
+  }
+  const map = new MapaMapLibre(opciones)
   map.addControl(
     new NavigationControl({ visualizePitch: true }),
     'bottom-right'
